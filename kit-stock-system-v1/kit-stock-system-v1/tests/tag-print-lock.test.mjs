@@ -13,9 +13,10 @@ const compiled = ts.transpileModule(routeSource, {
 function routeFixture({ permitted = true } = {}) {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(`
-    CREATE TABLE stock_tags(tag_id TEXT PRIMARY KEY,status TEXT);
+    CREATE TABLE stock_tags(tag_id TEXT PRIMARY KEY,status TEXT,id INTEGER DEFAULT 1);
+    CREATE TABLE stock_picks(stock_tag_id INTEGER,arrange_batch_id TEXT);
     CREATE TABLE audit_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, action_key TEXT, entity_id TEXT, detail_json TEXT, created_at TEXT);
-    INSERT INTO stock_tags VALUES('KITSTK-ORIGINAL','printed');
+    INSERT INTO stock_tags(tag_id,status) VALUES('KITSTK-ORIGINAL','printed');
   `);
   const DB = {
     prepare(sql) {
@@ -62,6 +63,16 @@ test("server allows an original Tag before it has split labels", async () => {
     const result = await authorize(["KITSTK-ORIGINAL"]);
     assert.equal(result.status, 200);
     assert.equal(result.data.allowed, true);
+  } finally { sqlite.close(); }
+});
+
+test("the original full-quantity tag is blocked once included in a batch", async () => {
+  const { sqlite, authorize } = routeFixture();
+  try {
+    sqlite.exec("INSERT INTO stock_picks VALUES(1, 'BATCH-TEST')");
+    const result = await authorize(["KITSTK-ORIGINAL"]);
+    assert.equal(result.status, 409);
+    assert.match(result.data.error, /พิมพ์ Tag ต้นฉบับไม่ได้/);
   } finally { sqlite.close(); }
 });
 

@@ -110,6 +110,7 @@ function clientAttempt(response, options = {}) {
     effectiveArrangeDueDate: "2026-10-07", arrangeDueTime: "09:00", arrangeDueFact: "FAC1",
     arrangeConfirmation: null, arrangeRequestRef: { current: false }, setArrangeConfirmation: noop,
     arrangeTag: "KITSTK-TEST", arrangeQty: "", checkingTag: false, arrangeWarning: null,
+    arrangeBatchPrinting: false, activeArrangeBatch: null, setActiveArrangeBatch: noop, setArrangeBatchRevision: noop,
     setArrangeWarning: (value) => warnings.push(value), setNotice: noop, setArrangeTag: noop,
     recordClientAudit: async (...args) => audits.push(args),
     setArrangeDueDate: (date) => chosenDates.push(date), setCheckingTag: noop,

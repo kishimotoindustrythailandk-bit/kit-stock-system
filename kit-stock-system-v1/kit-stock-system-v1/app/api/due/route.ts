@@ -6,6 +6,7 @@ import { getDb } from "../../../db";
 import { deliveryDueLines, deliveryImports, deliveryTagReceipts, deliveryTagScans } from "../../../db/schema";
 import { getRuntimeEnv } from "../../../runtime/env";
 import { writeAuditLog } from "../../audit-log";
+import { parseArrangePickQr } from "../../arrange-batch-tag";
 
 const DUE_READ_PERMISSIONS = ["dashboard", "plan", "overdue", "arrange", "dispatch", "exports", "reports", "history"] as const;
 
@@ -105,6 +106,7 @@ type DispatchPickCandidate = {
   pickedByName: string; pickedAt: string; stockTagCode: string;
   materialCode: string; jobNo: string; productionDate: string;
   receivedAt?: string | null;
+  arrangeBatchId?: string | null;
 };
 
 function selectedKitsFromPayload(payload: Record<string, unknown>): SelectedKitTag[] {
@@ -147,6 +149,7 @@ function resolveSelectedPicks<T extends DispatchPickCandidate>(
     for (const row of candidates) {
       const rowId = Number(row.pickId ?? row.id);
       if (used.has(rowId) || row.stockTagCode !== selection.stockTagCode) continue;
+      if (selection.pickId === 0 && row.arrangeBatchId) continue;
       if (selection.pickId > 0 && rowId !== selection.pickId) continue;
       used.add(rowId);
       chosen.push(row);
@@ -166,8 +169,9 @@ async function verifyKitTag(rawPayload: string, scope: DispatchScope, masterMate
   const { DB } = getRuntimeEnv();
   if (!DB) throw new Error("ไม่พบการเชื่อมต่อ D1");
   let stockTagCode = "";
+  const splitPick = parseArrangePickQr(rawPayload);
   try {
-    stockTagCode = parseInternalTag(rawPayload);
+    stockTagCode = splitPick?.sourceTagId ?? parseInternalTag(rawPayload);
   } catch (error) {
     return Response.json({ action: "dispatch_kit_verify", verdict: "bad_tag", message: error instanceof Error ? error.message : "อ่าน KIT Tag ไม่ได้" });
   }
@@ -183,13 +187,16 @@ async function verifyKitTag(rawPayload: string, scope: DispatchScope, masterMate
     INNER JOIN stock_tags t ON t.id = p.stock_tag_id
     INNER JOIN delivery_due_lines d ON d.id = p.due_line_id
     WHERE t.tag_id = ?1
+      AND ((?5=0 AND p.arrange_batch_id IS NULL) OR (?5=p.id AND EXISTS (
+        SELECT 1 FROM arrange_tag_batches b WHERE b.id=p.arrange_batch_id
+      )))
       AND p.status IN ('staged', 'partial')
       AND p.picked_qty > p.dispatched_qty
       AND d.delivery_date = ?2
       AND (?3 = '' OR d.delivery_time = ?3)
       AND (?4 = '' OR d.fact = ?4)
     ORDER BY p.id
-  `).bind(stockTagCode, scope.deliveryDate, scope.deliveryTime, scope.fact).all<{
+  `).bind(stockTagCode, scope.deliveryDate, scope.deliveryTime, scope.fact, splitPick?.pickId || 0).all<{
     pickId: number; dueLineId: number; waitingQty: number; pickedByName: string; pickedAt: string;
     stockTagId: number; stockTagCode: string; materialCode: string; jobNo: string;
     productionDate: string; doNo: string; seq: number; fact: string; line: string;
@@ -390,6 +397,7 @@ async function verifyCustomerTag(rawPayload: string, scope?: DispatchScope | nul
   if (selectedKits.length) {
     const pairRows = await DB.prepare(`
       SELECT p.id, p.id AS pickId, p.due_line_id AS dueLineId,
+        p.arrange_batch_id AS arrangeBatchId,
         p.picked_qty AS pickedQty, p.dispatched_qty AS dispatchedQty,
         p.picked_qty - p.dispatched_qty AS waitingQty,
         p.picked_by_name AS pickedByName, p.picked_at AS pickedAt,
@@ -398,6 +406,7 @@ async function verifyCustomerTag(rawPayload: string, scope?: DispatchScope | nul
       FROM stock_picks p
       INNER JOIN stock_tags t ON t.id = p.stock_tag_id
       WHERE p.due_line_id = ?1 AND t.material_code = ?2
+        AND (p.arrange_batch_id IS NULL OR EXISTS (SELECT 1 FROM arrange_tag_batches b WHERE b.id=p.arrange_batch_id))
         AND p.status IN ('staged', 'partial') AND p.picked_qty > p.dispatched_qty
       ORDER BY p.id
       LIMIT 100
@@ -594,6 +603,7 @@ export async function POST(request: Request) {
     if (!DB) throw new Error("ไม่พบการเชื่อมต่อ D1");
     const staged = await DB.prepare(`
       SELECT p.id, p.stock_tag_id AS stockTagId, p.picked_qty AS pickedQty,
+        p.arrange_batch_id AS arrangeBatchId,
         p.dispatched_qty AS dispatchedQty, p.picked_by_name AS pickedByName,
         p.picked_at AS pickedAt, t.tag_id AS stockTagCode,
         t.material_code AS materialCode, t.job_no AS jobNo,
@@ -601,6 +611,7 @@ export async function POST(request: Request) {
       FROM stock_picks p
       INNER JOIN stock_tags t ON t.id = p.stock_tag_id
       WHERE p.due_line_id = ?1
+        AND (p.arrange_batch_id IS NULL OR EXISTS (SELECT 1 FROM arrange_tag_batches b WHERE b.id=p.arrange_batch_id))
         AND p.status IN ('staged', 'partial') AND p.picked_qty > p.dispatched_qty
         AND t.material_code = ?2
       ORDER BY p.id
@@ -654,6 +665,7 @@ export async function POST(request: Request) {
              INNER JOIN stock_tags t ON t.id = p.stock_tag_id
              INNER JOIN delivery_due_lines d ON d.id = ?3
              WHERE p.id = ?2 AND p.stock_tag_id = ?4
+               AND (p.arrange_batch_id IS NULL OR EXISTS (SELECT 1 FROM arrange_tag_batches b WHERE b.id=p.arrange_batch_id))
                AND p.status IN ('staged', 'partial')
                AND p.picked_qty - p.dispatched_qty >= ?5
                AND t.remaining_qty >= ?5

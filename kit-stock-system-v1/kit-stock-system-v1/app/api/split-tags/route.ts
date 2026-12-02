@@ -62,6 +62,10 @@ export async function POST(request:Request){
   const pickId=Number(body.pickId||0),tag=String(body.stockTagCode||'').trim().toUpperCase();
   if(!Number.isSafeInteger(pickId)||pickId<0||(!pickId&&!/^KITSTK-[A-Z0-9-]+$/.test(tag)))return Response.json({error:'รายการจัดงานหรือ Tag ไม่ถูกต้อง'},{status:400});
   const {DB}=getRuntimeEnv();if(!DB)throw new Error('ไม่พบฐานข้อมูล');
+  const batchPick=await DB.prepare(`SELECT 1 FROM stock_picks p JOIN stock_tags t ON t.id=p.stock_tag_id
+    WHERE p.arrange_batch_id IS NOT NULL AND ((?1>0 AND p.id=?1) OR (?1=0 AND t.tag_id=?2
+      AND NOT EXISTS (SELECT 1 FROM arrange_tag_batches b WHERE b.id=p.arrange_batch_id))) LIMIT 1`).bind(pickId,tag).first();
+  if(batchPick)return Response.json({error:'รายการนี้อยู่ในชุดแบ่งงาน กรุณาพิมพ์ผ่านจบการแบ่งหรือประวัติชุด Tag'}, {status:409});
   const snapshot=await readSplitSnapshot(DB,pickId,tag);if(!snapshot)return Response.json({error:'ไม่พบรายการ Tag หรือจัดงาน'},{status:404});
   if(snapshot.availableQty!==body.expectedAvailableQty||snapshot.waitingQty!==body.expectedWaitingQty)return Response.json({error:'ยอดเปลี่ยนจากอีกเครื่อง กรุณาปิดและเปิดรายการ Tag ใหม่ก่อนพิมพ์'},{status:409});
   let labels;try{labels=createSplitLabels(snapshot,Array.isArray(body.kinds)?body.kinds:[]);}catch(error){return Response.json({error:error instanceof Error?error.message:'ประเภท Tag ไม่ถูกต้อง'},{status:400});}

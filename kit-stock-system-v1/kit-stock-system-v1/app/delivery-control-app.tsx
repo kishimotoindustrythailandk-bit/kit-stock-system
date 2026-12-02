@@ -8,6 +8,7 @@ import { summarizeDispatchRound, type RoundProgress, type RoundScope } from "./d
 import { DispatchRoundDialog, DispatchRoundPanel } from "./dispatch-round-status";
 import { dispatchMasterQr, isDispatchMasterQr, parseDispatchMasterQr } from "./dispatch-master-qr";
 import SplitTagPopup from "./split-tag-popup";
+import ArrangeBatchPanel, { type OpenArrangeBatch } from "./arrange-batch-panel";
 import OperationWarningPopup from "./operation-warning-popup";
 import { reportOperationWarning } from "./operation-warning";
 import DashboardControlCenter from "./dashboard-control-center";
@@ -124,6 +125,7 @@ type StockPick = {
   materialCode: string; jobNo: string; productionDate: string; receivedAt?: string;
   doNo: string; seq: number; fact: string; line: string; shop: string;
   deliveryDate: string; deliveryTime: string;
+  arrangeBatchId?: string | null;
 };
 type StockDispatchLink = {
   id: number; customerTagId: string; qty: number; dispatchedByName: string;
@@ -828,6 +830,9 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     if(url.searchParams.has("splitLabel")){url.searchParams.delete("splitLabel");window.history.replaceState(window.history.state,"",url.pathname+url.search+url.hash);}
   }
   const [arrangementPreview, setArrangementPreview] = useState<ArrangementPreview | null>(null);
+  const [activeArrangeBatch, setActiveArrangeBatch] = useState<OpenArrangeBatch | null>(null);
+  const [arrangeBatchRevision, setArrangeBatchRevision] = useState(0);
+  const [arrangeBatchPrinting, setArrangeBatchPrinting] = useState(false);
   const [filterDate, setFilterDate] = useState("");
   const [dashboardStatusFilter, setDashboardStatusFilter] = useState<"all" | "completed" | "pending" | "over">("all");
   const [planPage, setPlanPage] = useState(1);
@@ -1626,7 +1631,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       hardwareScanBufferRef.current = "";
       document.removeEventListener("keydown", onScannerKey);
     };
-  }, [page, stockReceivePreview, dispatchConfirmation, replacementPreview, cameraOpen, replacementSelectedId, splitTagRequest, dispatchKitSelection, dispatchMaster, dispatchPendingCustomer, dispatchDueDate, dispatchDueTime, dispatchDueFact, dispatchRoundChecking, dispatchRoundDialog, stockLocation]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [page, stockReceivePreview, dispatchConfirmation, replacementPreview, cameraOpen, replacementSelectedId, splitTagRequest, dispatchKitSelection, dispatchMaster, dispatchPendingCustomer, dispatchDueDate, dispatchDueTime, dispatchDueFact, dispatchRoundChecking, dispatchRoundDialog, activeArrangeBatch, arrangeBatchPrinting, arrangeConfirmation, arrangeDueDate, arrangeDueTime, arrangeDueFact, arrangeQty, stockLocation]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (page !== "stock") return;
@@ -2160,10 +2165,11 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     const event = typeof value === "object" ? value : undefined;
     event?.preventDefault();
     const scannedValue = typeof value === "string" ? value.trim() : arrangeTag.trim();
-    if (checkingTag || arrangeWarning || arrangeRequestRef.current || (arrangeConfirmation && !confirmation)) return;
+    if (checkingTag || arrangeWarning || arrangeRequestRef.current || arrangeBatchPrinting || (arrangeConfirmation && !confirmation)) return;
     const deliveryDate = confirmation?.deliveryDate || effectiveArrangeDueDate;
     const deliveryTime = confirmation ? confirmation.deliveryTime : arrangeDueTime;
     const fact = confirmation ? confirmation.fact : arrangeDueFact;
+    let batchId = activeArrangeBatch?.id || "";
     let warningLogged = false;
     const warn = async (message: string) => {
       setArrangeConfirmation(null);
@@ -2190,6 +2196,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     setArrangementPreview(null);
     setNotice(null);
     try {
+      if (confirmation && !batchId) batchId = "BATCH-" + crypto.randomUUID().replaceAll("-", "").toUpperCase();
       const response = await fetch("/api/stock", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -2201,18 +2208,27 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
           rawPayload: scannedValue,
           qty: confirmation ? confirmation.pickedQty : Number(arrangeQty || 0),
           preview: !confirmation,
-          ...(confirmation ? { dueLineId: confirmation.due.id } : {}),
+          ...(confirmation ? { dueLineId: confirmation.due.id, arrangeBatchId: batchId } : {}),
         }),
       });
       const result = await response.json() as (ArrangementPreview | ArrangeConfirmation) & { error?: string; warningLogged?: boolean };
       warningLogged = Boolean(result.warningLogged);
       if (!response.ok) throw new Error(result.error || "จัดงานไม่สำเร็จ");
       if (!confirmation && result.action === "preview_stage") {
+        if (activeArrangeBatch && result.tag.tagId !== activeArrangeBatch.stockTagCode) {
+          await warn("ชุดนี้ยังไม่จบ กรุณาสแกน Tag ต้นทางใบเดิม หรือจบการแบ่งก่อนเริ่ม Tag อื่น");
+          return;
+        }
         setArrangeConfirmQty(String(result.pickedQty));
         setArrangeConfirmation({ ...result, rawPayload: scannedValue, deliveryDate, deliveryTime, fact });
         return;
       }
       if (result.action !== "staged") throw new Error("ข้อมูลจัดงานไม่ถูกต้อง กรุณาสแกนใหม่");
+      if (confirmation) {
+        setActiveArrangeBatch({ id: batchId, stockTagCode: result.tag.tagId, materialCode: result.tag.materialCode,
+          boxes: (activeArrangeBatch?.boxes ?? 0) + 1, quantity: (activeArrangeBatch?.quantity ?? 0) + result.pick.pickedQty,
+          availableQty: Math.max(confirmation.tagAvailableQty - result.pick.pickedQty, 0) });
+      }
       setArrangeConfirmation(null);
       setArrangementPreview(result);
       setArrangeTag("");
@@ -2229,6 +2245,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     } catch (caught) {
       await warn(caught instanceof Error ? caught.message : "จัดงานไม่สำเร็จ");
     } finally {
+      if (confirmation) setArrangeBatchRevision((previous) => previous + 1);
       arrangeRequestRef.current = false;
       setCheckingTag(false);
     }
@@ -4232,7 +4249,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
                 {arrangementPreview ? <>
                   <div className="arrange-success"><span>✓</span><b>จัดงานสำเร็จ!</b></div>
                   <div className="arrange-part-result"><PartImage materialCode={arrangementPreview.due.materialCode} compact /><div><small>Part No.</small><b>{arrangementPreview.due.materialCode}</b><p>{arrangementPreview.due.materialDescription || "ไม่ระบุชื่อชิ้นงาน"}</p></div></div>
-                  <dl><div><dt>รอบ / FAC</dt><dd>{arrangementPreview.due.deliveryTime} / {arrangementPreview.due.fact}</dd></div><div><dt>Job</dt><dd>{arrangementPreview.tag.jobNo}</dd></div><div><dt>Due ทั้งหมด</dt><dd>{fmt(arrangementPreview.due.reqQty)} ชิ้น</dd></div><div><dt>จัดครั้งนี้</dt><dd>{fmt(arrangementPreview.pick.pickedQty)} ชิ้น</dd></div><div><dt>คงเหลือ</dt><dd>{fmt(arrangementPreview.due.remainingQty)} ชิ้น</dd></div></dl><button type="button" className="button primary" onClick={()=>setSplitTagRequest({pickId:arrangementPreview.pick.id})}>▤ พิมพ์ Tag ส่งงาน / คงเหลือ</button>
+                  <dl><div><dt>รอบ / FAC</dt><dd>{arrangementPreview.due.deliveryTime} / {arrangementPreview.due.fact}</dd></div><div><dt>Job</dt><dd>{arrangementPreview.tag.jobNo}</dd></div><div><dt>Due ทั้งหมด</dt><dd>{fmt(arrangementPreview.due.reqQty)} ชิ้น</dd></div><div><dt>จัดครั้งนี้</dt><dd>{fmt(arrangementPreview.pick.pickedQty)} ชิ้น</dd></div><div><dt>Due เหลือจัด</dt><dd>{fmt(arrangementPreview.due.remainingToArrange)} ชิ้น</dd></div></dl>
                 </> : effectiveArrangeDueDate ? <>
                   <div className="arrange-waiting"><span>▦</span><b>Due ที่เลือก</b></div>
                   <div className="arrange-part-result"><span className="arrange-date-icon">◷</span><div><small>วันที่ส่งงาน</small><b>{formatDate(effectiveArrangeDueDate)}</b><p>รอบ {arrangeDueTime || "ทั้งหมด"} · {arrangeDueFact || "ทุก FAC"} — ระบบจับคู่ Part เฉพาะ Due ตามที่เลือก</p></div></div>
@@ -4246,6 +4263,8 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
               <button className="button primary" disabled={!effectiveArrangeDueDate || !arrangeTag.trim() || checkingTag}>{checkingTag ? "กำลังจัดงาน…" : "ตรวจสอบก่อนจัดงาน"}</button>
             </form>
             <div className="arrange-help">ⓘ ขั้นตอนนี้ย้ายยอดจาก Stock พร้อมใช้ไปจัดงานรอส่ง คงเหลือรวมไม่ลดจนกว่าจะขายออก</div>
+            <ArrangeBatchPanel active={activeArrangeBatch} onActive={setActiveArrangeBatch} revision={arrangeBatchRevision}
+              busy={checkingTag || cameraOpen || Boolean(arrangeConfirmation || arrangeWarning)} onPrinting={setArrangeBatchPrinting} />
           </section>}
 
           <aside className="arrange-due-panel">
@@ -4310,7 +4329,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
                 <td data-label="ขายแล้ว" className="num"><b className="sent">{fmt(item.dispatchedQty || 0)}</b></td>
                 <td data-label="รอขาย" className="num"><b className={waitingQty > 0 ? "warning" : ""}>{fmt(waitingQty)}</b></td>
                 <td data-label="ผู้จัด"><b>{item.pickedByName || "—"}</b><small>{item.pickedByCode || ""}</small></td>
-                <td data-label="สถานะ"><span className={`status ${dispatchState}`}>{waitingQty <= 0 ? "ขายออกแล้ว" : Number(item.dispatchedQty || 0) > 0 ? "ขายออกบางส่วน" : "รอขายออก"}</span>{canEditPage("arrange")&&waitingQty>0&&<button className="tiny-button" type="button" onClick={()=>setSplitTagRequest({pickId:item.id})}>▤ พิมพ์ Tag</button>}</td>
+                <td data-label="สถานะ"><span className={`status ${dispatchState}`}>{waitingQty <= 0 ? "ขายออกแล้ว" : Number(item.dispatchedQty || 0) > 0 ? "ขายออกบางส่วน" : "รอขายออก"}</span>{canEditPage("arrange") && waitingQty > 0 && (item.arrangeBatchId ? <small>พิมพ์จากชุดแบ่ง Tag</small> : <button className="tiny-button" type="button" onClick={() => setSplitTagRequest({pickId:item.id})}>▤ พิมพ์ Tag</button>)}</td>
               </tr>;
             })}
           </tbody></table></div> : <Empty title="ยังไม่มีรายการที่จัดงานแล้ว" text={arrangedSearch ? "ไม่พบรายการตามคำค้นหา" : "เมื่อยิง KIT Tag จัดงาน รายการจะแสดงที่นี่"} />}
