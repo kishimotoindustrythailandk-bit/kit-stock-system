@@ -4710,9 +4710,6 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     const displayedRounds = rounds.filter((round) => exportRoundStatus === "all"
       || (exportRoundStatus === "complete" ? !round.incompleteLines : round.incompleteLines > 0));
     const exported = filtered.filter((due) => Number(due.scannedQty) > 0);
-    const full = exported.filter((due) => stateOf(due) === "completed").length;
-    const part = exported.filter((due) => stateOf(due) === "partial").length;
-    const over = exported.filter((due) => stateOf(due) === "over").length;
     return <div className="exports-page-redesign">
       <Card className="exports-filter-card"><Filters /></Card>
       <Card className="exports-round-card" title="สถานะจัดงานตามรอบส่ง" action={<div className="exports-round-actions">
@@ -4751,7 +4748,6 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
           </div>;
         })}</div> : <Empty text="ไม่พบรอบส่งตามตัวกรองที่เลือก" />}
       </Card>
-      <div className="metrics five reports-metrics exports-metrics page-summary"><MetricCard tone="blue" icon="▤" label="ส่งออกทั้งหมด" value={fmt(exported.length)} suffix="รายการ" /><MetricCard tone="green" icon="✓" label="ส่งออกครบ" value={fmt(full)} suffix="รายการ" /><MetricCard tone="orange" icon="◷" label="บางส่วน" value={fmt(part)} suffix="รายการ" /><MetricCard tone="red" icon="×" label="เกินดิวจัดส่ง" value={fmt(over)} suffix="รายการ" /><MetricCard tone="purple" icon="◇" label="รวมจำนวน" value={fmt(exported.reduce((sum, due) => sum + Number(due.scannedQty), 0))} suffix="ชิ้น" /></div>
       <Card className="exports-list-card" title={<span className="exports-list-title"><i>≡</i><span>รายการส่งออก<small>รายการสินค้าที่ส่งออกจากคลังไปยังลูกค้าหรือสายการผลิต</small></span></span>} action={<div className="exports-list-actions"><button className="button success" onClick={() => void exportDeliveryExcel()}>▦ ส่งออก Excel</button><button className="button primary" onClick={exportCsv}>▤ ส่งออก CSV</button></div>}>
         <DueTable rows={exported} />
         <footer className="exports-list-footer"><span>แสดง {fmt(exported.length)} รายการ</span><span>{filterDate ? formatDate(filterDate) : "ทุกวันที่"} · {filterFact === "ALL" ? "ทุก FAC" : filterFact} · {filterTime === "ALL" ? "ทุกเวลา" : filterTime}</span></footer>
