@@ -98,7 +98,5 @@ test("dispatch UI blocks changing Master while a scan pair is pending and clears
   const app = readFileSync(new URL("../app/delivery-control-app.tsx", import.meta.url), "utf8");
   const handler = app.slice(app.indexOf("function handleDispatchScan"), app.indexOf("async function selectDispatchMaster"));
   assert.match(handler, /if \(dispatchPairPending\)[\s\S]+return;[\s\S]+return selectDispatchMaster/);
-  assert.match(app, /resetDispatchMaster\(\); setDispatchDueDate/);
-  assert.match(app, /resetDispatchMaster\(\); setDispatchDueTime/);
-  assert.match(app, /resetDispatchMaster\(\); setDispatchDueFact/);
+  assert.match(app, /function applyDispatchScope[\s\S]*?resetDispatchMaster\(\);\s*setDispatchDueDate\(next\.deliveryDate\);\s*setDispatchDueTime\(next\.deliveryTime\);\s*setDispatchDueFact\(next\.fact\);/);
 });

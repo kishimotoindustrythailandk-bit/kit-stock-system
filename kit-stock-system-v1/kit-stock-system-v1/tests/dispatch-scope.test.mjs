@@ -23,6 +23,6 @@ test("dispatch page selects scope before enabling scanners", () => {
   assert.match(app, /รอบส่งงานสำหรับตรวจและขายออก/);
   assert.match(app, /FAC สำหรับตรวจและขายออก/);
   assert.match(app, /mode: "dispatch_verify"[^\n]+deliveryDate: effectiveDispatchDueDate, deliveryTime: dispatchDueTime, fact: dispatchDueFact/);
-  assert.match(app, /disabled=\{!dispatchScopeReady \|\| checkingTag\}/);
+  assert.match(app, /disabled=\{!dispatchScopeReady \|\| dispatchScopeBusy\}/);
   assert.match(css, /\.dispatch-scope-panel/);
 });
