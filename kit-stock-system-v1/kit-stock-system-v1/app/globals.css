@@ -2518,6 +2518,25 @@ td small { margin-top: 3px; color: #8794a9; font-size: 9px; }
 .exports-page-redesign .panel, .exports-page-redesign .metrics { margin-bottom: 0; }
 .exports-filter-card { padding: 16px 18px; border-color: #d5e6f6; box-shadow: 0 7px 22px rgba(24,74,130,.07); }
 .exports-filter-card .filter-grid { grid-template-columns: 1fr 1fr .85fr 1.55fr auto; }
+.exports-round-card { border-color: #d8e6f5; }
+.exports-round-card .panel-head, .exports-round-actions { flex-wrap: wrap; gap: 8px; }
+.exports-round-actions { display: flex; align-items: center; }
+.exports-round-note { color: #546d8a; margin: 0 0 12px; font-size: 12px; }
+.exports-round-list { display: grid; gap: 8px; }
+.exports-round { border: 1px solid #dce8f4; border-radius: 10px; overflow: hidden; }
+.exports-round-summary { width: 100%; display: grid; grid-template-columns: minmax(115px,1.4fr) repeat(5,minmax(78px,1fr)) minmax(105px,1fr); gap: 10px; align-items: center; padding: 12px; background: #f6faff; border: 0; color: #18365e; text-align: left; cursor: pointer; font: inherit; }
+.exports-round-summary:hover { background: #edf6ff; }
+.exports-round-summary:focus-visible { outline: 2px solid #2865df; outline-offset: -2px; }
+.exports-round-summary small, .exports-round-summary b { display: block; }
+.exports-round-summary small { color: #546d8a; }
+.exports-round-status { justify-self: start; padding: 4px 8px; border-radius: 20px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.exports-round-status.complete { background: #dff6e9; color: #146142; }
+.exports-round-status.incomplete { background: #fff0d7; color: #884600; }
+.exports-round-toggle { color: #185abb; font-size: 12px; font-weight: 700; }
+.exports-round-details { padding: 8px 12px 12px; }
+.exports-round-shortage { color: #9f3713; }
+@media (max-width: 1100px) { .exports-round-summary { grid-template-columns: repeat(3,minmax(0,1fr)); } }
+@media (max-width: 520px) { .exports-round-summary { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 .exports-list-card { overflow: hidden; padding: 0; border-color: #d8e6f5; box-shadow: 0 8px 23px rgba(24,70,126,.07); }
 .exports-list-card > .panel-head { min-height: 72px; margin: 0; padding: 13px 18px; border-bottom: 1px solid #dce8f4; }
 .exports-list-title { display: flex; align-items: center; gap: 12px; color: #102f65; }
