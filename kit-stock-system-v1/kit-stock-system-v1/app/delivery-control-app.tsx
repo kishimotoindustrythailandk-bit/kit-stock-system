@@ -6,7 +6,8 @@ import { ChangeEvent, FormEvent, MouseEvent as ReactMouseEvent, ReactNode, useEf
 import { validArrangementQuantity } from "./arrangement-quantity";
 import { summarizeDispatchRound, type RoundProgress, type RoundScope } from "./dispatch-round-progress";
 import { DispatchRoundDialog, DispatchRoundPanel } from "./dispatch-round-status";
-import { dispatchMasterQr, isDispatchMasterQr, parseDispatchMasterQr } from "./dispatch-master-qr";
+import { isDispatchMasterQr, parseDispatchMasterQr } from "./dispatch-master-qr";
+import { masterPrintLabels, renderMasterPrint } from "./dispatch-master-print";
 import SplitTagPopup from "./split-tag-popup";
 import ArrangeBatchPanel, { type OpenArrangeBatch } from "./arrange-batch-panel";
 import OperationWarningPopup from "./operation-warning-popup";
@@ -921,6 +922,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
   const [clearingTestStock, setClearingTestStock] = useState(false);
   const [stockPartForm, setStockPartForm] = useState({ materialCode: "", partName: "", customer: "", location: "", standardQty: "" });
   const [partSearch, setPartSearch] = useState("");
+  const [masterPrintSelection, setMasterPrintSelection] = useState<Set<string>>(() => new Set());
   const [historyQuery, setHistoryQuery] = useState("");
   const [historyDate, setHistoryDate] = useState("");
   const [historyDateTo, setHistoryDateTo] = useState("");
@@ -2835,40 +2837,29 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     }
   }
 
-  async function printDispatchMasterQr(part: StockPart) {
-    const qrValue = dispatchMasterQr(part.materialCode);
-    if (!parseDispatchMasterQr(qrValue)) return setNotice({ type: "error", text: "Part No. นี้ไม่สามารถสร้าง QR Master Sample ได้" });
-    const popup = window.open("", "_blank", "width=550,height=620");
-    if (!popup) return setNotice({ type: "error", text: "เบราว์เซอร์บล็อกหน้าพิมพ์ กรุณาอนุญาต Pop-up" });
-    popup.opener = null;
-    const doc = popup.document;
-    doc.title = "KIT · Master Sample";
-    doc.body.textContent = "กำลังสร้าง QR Master Sample…";
+  function changeMasterPrintSelection(parts: readonly StockPart[], selected: boolean) {
+    setMasterPrintSelection((current) => {
+      const next = new Set(current);
+      for (const part of parts) {
+        if (selected && part.active) next.add(part.materialCode);
+        else next.delete(part.materialCode);
+      }
+      return next;
+    });
+  }
+
+  async function printDispatchMasterQr(parts: readonly StockPart[]) {
+    let popup: Window | null = null;
     try {
-      const qrcode = await import("qrcode");
-      const qr = await qrcode.toDataURL(qrValue, { width: 360, margin: 4, errorCorrectionLevel: "M" });
-      if (popup.closed) return;
-      const style = doc.createElement("style");
-      style.textContent = "@page{margin:8mm}body{font:16px Arial,sans-serif;color:#111}section{width:75mm;border:1px solid #111;padding:5mm;text-align:center;break-inside:avoid}h1,p{margin:2mm 0;overflow-wrap:anywhere}img{width:45mm;height:45mm}button{margin-top:4mm}@media print{button{display:none}}";
-      doc.head.appendChild(style);
-      const label = doc.createElement("section");
-      const title = doc.createElement("b");
-      title.textContent = "KIT · MASTER SAMPLE";
-      const code = doc.createElement("h1");
-      code.textContent = part.materialCode;
-      const name = doc.createElement("p");
-      name.textContent = part.partName;
-      const image = doc.createElement("img");
-      image.alt = "QR Master Sample";
-      image.src = qr;
-      const print = doc.createElement("button");
-      print.textContent = "พิมพ์ QR";
-      print.onclick = () => popup.print();
-      for (const element of [title, code, name, image]) label.appendChild(element);
-      doc.body.replaceChildren(label, print);
-    } catch {
-      popup.close();
-      setNotice({ type: "error", text: "สร้าง QR Master Sample ไม่สำเร็จ" });
+      const labels = masterPrintLabels(parts.filter((part) => part.active));
+      if (!labels.length) return setNotice({ type: "error", text: "กรุณาเลือก Part ที่ใช้งานสำหรับพิมพ์ QR Master Sample" });
+      popup = window.open("", "_blank", labels.length > 1 ? "width=900,height=740" : "width=550,height=620");
+      if (!popup) return setNotice({ type: "error", text: "เบราว์เซอร์บล็อกหน้าพิมพ์ กรุณาอนุญาต Pop-up" });
+      popup.opener = null;
+      await renderMasterPrint(popup, labels);
+    } catch (caught) {
+      popup?.close();
+      setNotice({ type: "error", text: caught instanceof Error && !popup ? caught.message : "สร้าง QR Master Sample ไม่สำเร็จ" });
     }
   }
 
@@ -3635,6 +3626,9 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     const safePartPage = Math.min(partPage, partTotalPages);
     const partStartIndex = (safePartPage - 1) * partPageSize;
     const paginatedParts = visibleParts.slice(partStartIndex, partStartIndex + partPageSize);
+    const masterPrintPageParts = paginatedParts.filter((part) => part.active);
+    const selectedMasterParts = stock.parts.filter((part) => part.active && masterPrintSelection.has(part.materialCode));
+    const allMasterPageSelected = masterPrintPageParts.length > 0 && masterPrintPageParts.every((part) => masterPrintSelection.has(part.materialCode));
     const partPageButtons: Array<number | "…"> = [];
     for (let current = 1; current <= partTotalPages; current += 1) {
       if (current === 1 || current === partTotalPages || Math.abs(current - safePartPage) <= 1) {
@@ -3738,6 +3732,12 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       </Card>}
 
       <Card className="part-list-card" title="รายการ Part ทั้งหมด" action={<div className="part-list-actions"><input value={partSearch} onChange={(e) => { setPartSearch(e.target.value); setPartPage(1); }} placeholder="⌕ ค้นหา Part No., ชื่อชิ้นงาน, ลูกค้า หรือ Location..." /><button className="button secondary" onClick={() => void downloadPartWorkbook("template")}>⇩ ดาวน์โหลด Template</button><button className="button secondary" disabled={!stock.parts.length} onClick={() => void downloadPartWorkbook("export")}>⇩ ดาวน์โหลดข้อมูล Part</button><button className="button secondary" onClick={() => void Promise.all([loadStock(), loadPartImages()])}>↻ รีเฟรช</button></div>}>
+        <div className="part-master-print-tools" role="group" aria-label="พิมพ์ QR Master Sample หลาย Part">
+          <button type="button" className="button secondary" disabled={!masterPrintPageParts.length} onClick={() => changeMasterPrintSelection(masterPrintPageParts, !allMasterPageSelected)}>{allMasterPageSelected ? "ยกเลิกเลือกหน้านี้" : "เลือก Part ที่ใช้งานหน้านี้"}</button>
+          <button type="button" className="button primary" disabled={!selectedMasterParts.length} onClick={() => void printDispatchMasterQr(selectedMasterParts)}>พิมพ์ QR Master ที่เลือก ({fmt(selectedMasterParts.length)})</button>
+          <button type="button" className="tiny-button" disabled={!masterPrintSelection.size} onClick={() => setMasterPrintSelection(new Set())}>ล้างที่เลือก</button>
+          <small>เลือกข้ามหน้าและข้ามผลค้นหาได้</small>
+        </div>
         {visibleParts.length ? <div className="part-modern-table">
           <div className="part-modern-head"><span>Part / Material No.</span><span>ชื่อชิ้นงาน</span><span>ลูกค้า</span><span>Location</span><span>จำนวนสูงสุดต่อกล่อง</span><span>สถานะ</span><span>จัดการ</span></div>
           <div className="part-modern-body">{paginatedParts.map((part) => {
@@ -3748,7 +3748,10 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
               <span className="part-code-cell"><PartImagePair materialCode={part.materialCode} masterVersion={masterImage?.updatedAt} actualVersion={actualImage?.updatedAt} masterAvailable={Boolean(masterImage)} actualAvailable={Boolean(actualImage)} /><span><b>{part.materialCode}</b><small>ในกล่อง: {actualImage ? "มีรูป" : "ยังไม่มี"} · Master: {masterImage ? "มีรูป" : "ยังไม่มี"}</small></span></span>
               <span>{part.partName}</span><span>{part.customer || "—"}</span><span><b>{part.location || "—"}</b></span><span>{part.standardQty > 0 ? fmt(part.standardQty) + " ชิ้น" : "ยังไม่กำหนด"}</span>
               <span><em className={"part-active " + (part.active ? "on" : "off")}>{part.active ? "ใช้งาน" : "ยกเลิก"}</em></span>
-              <span className="part-row-actions">{part.active && <button className="tiny-button" onClick={() => void printDispatchMasterQr(part)}>พิมพ์ QR Master</button>}{canEditPage("parts") ? <><button className="tiny-button" onClick={() => editPart(part)}>✎ แก้ไข</button>{user.role === "admin" && (hasTag ? <small>มีประวัติ Stock</small> : <button className="tiny-button danger-outline" disabled={Boolean(deletingPartCode)} onClick={() => void deleteStockPart(part)}>♲ {deletingPartCode === part.materialCode ? "กำลังลบ…" : "ลบ"}</button>)}</> : <small>ดูข้อมูลเท่านั้น</small>}</span>
+              <span className="part-row-actions">{part.active && <>
+                <label className="part-master-print-choice"><input type="checkbox" checked={masterPrintSelection.has(part.materialCode)} aria-label={`เลือกพิมพ์ QR Master ${part.materialCode}`} onChange={(e) => changeMasterPrintSelection([part], e.target.checked)} />เลือกพิมพ์</label>
+                <button type="button" className="tiny-button" onClick={() => void printDispatchMasterQr([part])}>พิมพ์ QR Master</button>
+              </>}{canEditPage("parts") ? <><button className="tiny-button" onClick={() => editPart(part)}>✎ แก้ไข</button>{user.role === "admin" && (hasTag ? <small>มีประวัติ Stock</small> : <button className="tiny-button danger-outline" disabled={Boolean(deletingPartCode)} onClick={() => void deleteStockPart(part)}>♲ {deletingPartCode === part.materialCode ? "กำลังลบ…" : "ลบ"}</button>)}</> : <small>ดูข้อมูลเท่านั้น</small>}</span>
             </div>;
           })}</div>
           <footer>

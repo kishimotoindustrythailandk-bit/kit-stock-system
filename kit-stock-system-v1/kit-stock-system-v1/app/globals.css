@@ -1923,6 +1923,11 @@ td small { margin-top: 3px; color: #8794a9; font-size: 9px; }
 
 /* v2.23.0 — Actual and Master images in the Part registry */
 .part-modern-head,.part-modern-row{grid-template-columns:minmax(250px,1.8fr) 1.05fr .8fr .7fr .65fr .55fr .9fr}
+.part-master-print-tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:0 0 12px}
+.part-master-print-tools small{color:#52637f}
+.part-modern-row .part-row-actions{flex-wrap:wrap}
+.part-master-print-choice{display:inline-flex;align-items:center;gap:6px;min-height:30px;cursor:pointer;white-space:nowrap}
+.part-master-print-choice input[type="checkbox"]{width:16px;height:16px;min-height:0;padding:0;margin:0;accent-color:#2865df}
 .part-code-cell{display:grid;align-items:start;gap:7px}
 .part-code-cell>.part-image-pair{max-width:250px;gap:6px!important}
 .part-code-cell>.part-image-pair figure{padding:4px;border-radius:9px}
