@@ -2515,7 +2515,7 @@ td small { margin-top: 3px; color: #8794a9; font-size: 9px; }
 .exports-banner-topbar .top-user b, .exports-banner-topbar .top-user small, .exports-banner-topbar .top-user a { color: #123c73; }
 
 .exports-page-redesign { display: grid; gap: 14px; }
-.exports-page-redesign .panel, .exports-page-redesign .metrics { margin-bottom: 0; }
+.exports-page-redesign .panel { margin-bottom: 0; }
 .exports-filter-card { padding: 16px 18px; border-color: #d5e6f6; box-shadow: 0 7px 22px rgba(24,74,130,.07); }
 .exports-filter-card .filter-grid { grid-template-columns: 1fr 1fr .85fr 1.55fr auto; }
 .exports-round-card { border-color: #d8e6f5; }
