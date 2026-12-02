@@ -5,6 +5,7 @@
 import { ChangeEvent, FormEvent, MouseEvent as ReactMouseEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { validArrangementQuantity } from "./arrangement-quantity";
 import { summarizeDispatchRound, type RoundProgress, type RoundScope } from "./dispatch-round-progress";
+import { summarizeArrangementRounds } from "./export-arrangement-rounds";
 import { DispatchRoundDialog, DispatchRoundPanel } from "./dispatch-round-status";
 import { isDispatchMasterQr, parseDispatchMasterQr } from "./dispatch-master-qr";
 import { masterPrintLabels, renderMasterPrint } from "./dispatch-master-print";
@@ -835,6 +836,8 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
   const [arrangeBatchRevision, setArrangeBatchRevision] = useState(0);
   const [arrangeBatchPrinting, setArrangeBatchPrinting] = useState(false);
   const [filterDate, setFilterDate] = useState("");
+  const [exportRoundStatus, setExportRoundStatus] = useState<"all" | "complete" | "incomplete">("all");
+  const [expandedExportRound, setExpandedExportRound] = useState("");
   const [dashboardStatusFilter, setDashboardStatusFilter] = useState<"all" | "completed" | "pending" | "over">("all");
   const [planPage, setPlanPage] = useState(1);
   const [planPageSize, setPlanPageSize] = useState(10);
@@ -1011,7 +1014,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     return () => window.removeEventListener("popstate", onHistoryChange);
   }, [allowedPages, firstAllowedPage, monitorMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function loadDue(signal?: AbortSignal) {
+  async function loadDue(signal?: AbortSignal, defaultFilterDate = true) {
     setLoading(true);
     setError("");
     try {
@@ -1020,7 +1023,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       if (!response.ok) throw new Error(data.error || "โหลดข้อมูล Due ไม่สำเร็จ");
       setPayload(data);
       setDueLoadedAt(new Date().toISOString());
-      if (!filterDate && data.dues.length) {
+      if (defaultFilterDate && !filterDate && data.dues.length) {
         const dates = [...new Set(data.dues.map((due) => due.deliveryDate))].sort();
         const today = bangkokDateTimeKey().slice(0, 10);
         setFilterDate(dates.includes(today) ? today : dates.at(-1) || "");
@@ -4694,12 +4697,60 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
   }
 
   function renderExports() {
+    const roundQuery = query.trim().toUpperCase();
+    const rounds = summarizeArrangementRounds(payload.dues.filter((due) =>
+      (!filterDate || due.deliveryDate === filterDate)
+      && (filterFact === "ALL" || due.fact === filterFact)
+      && (filterTime === "ALL" || due.deliveryTime === filterTime)
+    )).filter((round) => !roundQuery || round.rows.some(({ due }) =>
+      [due.materialCode, due.materialDescription, due.doNo, String(due.seq), due.line, due.shop]
+        .some((value) => value.toUpperCase().includes(roundQuery)),
+    ));
+    const completeRounds = rounds.filter((round) => !round.incompleteLines).length;
+    const displayedRounds = rounds.filter((round) => exportRoundStatus === "all"
+      || (exportRoundStatus === "complete" ? !round.incompleteLines : round.incompleteLines > 0));
     const exported = filtered.filter((due) => Number(due.scannedQty) > 0);
     const full = exported.filter((due) => stateOf(due) === "completed").length;
     const part = exported.filter((due) => stateOf(due) === "partial").length;
     const over = exported.filter((due) => stateOf(due) === "over").length;
     return <div className="exports-page-redesign">
       <Card className="exports-filter-card"><Filters /></Card>
+      <Card className="exports-round-card" title="สถานะจัดงานตามรอบส่ง" action={<div className="exports-round-actions">
+        <select aria-label="กรองสถานะจัดงาน" value={exportRoundStatus} onChange={(event) => setExportRoundStatus(event.target.value as typeof exportRoundStatus)}>
+          <option value="all">ทุกรอบ ({fmt(rounds.length)})</option>
+          <option value="complete">จัดครบ ({fmt(completeRounds)})</option>
+          <option value="incomplete">จัดยังไม่ครบ ({fmt(rounds.length - completeRounds)})</option>
+        </select>
+        <button type="button" className="button secondary" onClick={() => void loadDue(undefined, false)}>↻ อัปเดตสถานะ</button>
+      </div>}>
+        <p className="exports-round-note">นับยอดจัดรอขายรวมกับยอดส่งแล้วเทียบแผนทีละรายการ · จัดครบไม่ได้แปลว่าส่งครบ</p>
+        {displayedRounds.length ? <div className="exports-round-list">{displayedRounds.map((round) => {
+          const expanded = expandedExportRound === round.key;
+          return <div className="exports-round" key={round.key}>
+            <button type="button" className="exports-round-summary" aria-expanded={expanded} onClick={() => setExpandedExportRound(expanded ? "" : round.key)}>
+              <span><b>{round.deliveryDate ? formatDate(round.deliveryDate) : "ไม่ระบุวันที่"}</b><small>รอบ {round.deliveryTime || "ไม่ระบุ"} · {round.fact || "ไม่ระบุ FAC"}</small></span>
+              <span className={`exports-round-status ${round.incompleteLines ? "incomplete" : "complete"}`}>{round.incompleteLines ? "จัดยังไม่ครบ" : "จัดครบ"}</span>
+              <span><small>ตามแผน</small><b>{fmt(round.planned)} ชิ้น</b></span>
+              <span><small>จัดรอขาย</small><b>{fmt(round.staged)} ชิ้น</b></span>
+              <span><small>ส่งแล้ว</small><b>{fmt(round.sent)} ชิ้น</b></span>
+              <span><small>ยังขาด · {fmt(round.incompleteLines)} รายการ</small><b>{fmt(round.missing)} ชิ้น</b></span>
+              <span className="exports-round-toggle">{expanded ? "ซ่อนรายละเอียด ▴" : "ดูรายละเอียด ▾"}</span>
+            </button>
+            {expanded && <div className="table-wrap mobile-table-wrap exports-round-details">
+              <table className="mobile-card-table due-table">
+                <thead><tr><th>Part / DO</th><th className="num">แผน</th><th className="num">จัดรอขาย</th><th className="num">ส่งแล้ว</th><th className="num">ยังขาด</th></tr></thead>
+                <tbody>{round.rows.map(({ due, planned, staged, sent, missing }) => <tr key={due.id}>
+                  <td data-label="Part / DO"><b>{due.materialCode}</b><small>DO {due.doNo || "—"} · Seq {due.seq}</small></td>
+                  <td data-label="แผน" className="num">{fmt(planned)}</td>
+                  <td data-label="จัดรอขาย" className="num">{fmt(staged)}</td>
+                  <td data-label="ส่งแล้ว" className="num">{fmt(sent)}</td>
+                  <td data-label="ยังขาด" className="num">{missing > 0 ? <strong className="exports-round-shortage">{fmt(missing)}</strong> : "0"}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>}
+          </div>;
+        })}</div> : <Empty text="ไม่พบรอบส่งตามตัวกรองที่เลือก" />}
+      </Card>
       <div className="metrics five reports-metrics exports-metrics page-summary"><MetricCard tone="blue" icon="▤" label="ส่งออกทั้งหมด" value={fmt(exported.length)} suffix="รายการ" /><MetricCard tone="green" icon="✓" label="ส่งออกครบ" value={fmt(full)} suffix="รายการ" /><MetricCard tone="orange" icon="◷" label="บางส่วน" value={fmt(part)} suffix="รายการ" /><MetricCard tone="red" icon="×" label="เกินดิวจัดส่ง" value={fmt(over)} suffix="รายการ" /><MetricCard tone="purple" icon="◇" label="รวมจำนวน" value={fmt(exported.reduce((sum, due) => sum + Number(due.scannedQty), 0))} suffix="ชิ้น" /></div>
       <Card className="exports-list-card" title={<span className="exports-list-title"><i>≡</i><span>รายการส่งออก<small>รายการสินค้าที่ส่งออกจากคลังไปยังลูกค้าหรือสายการผลิต</small></span></span>} action={<div className="exports-list-actions"><button className="button success" onClick={() => void exportDeliveryExcel()}>▦ ส่งออก Excel</button><button className="button primary" onClick={exportCsv}>▤ ส่งออก CSV</button></div>}>
         <DueTable rows={exported} />
