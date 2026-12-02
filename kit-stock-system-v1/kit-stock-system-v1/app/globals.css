@@ -307,6 +307,22 @@ td small { margin-top: 3px; color: #8794a9; font-size: 9px; }
 .dispatch-scope-summary { min-height: 42px; display: grid; align-content: center; padding: 7px 12px; border: 1px solid #a8cef8; border-radius: 9px; background: #fff; }
 .dispatch-scope-summary small, .dispatch-scope-summary span { color: #6b84a3; font-size: 9px; }
 .dispatch-scope-summary b { color: #0c5fbd; font-size: 11px; }
+.dispatch-round-status { margin-block: 16px; padding: 16px; border: 1px solid #bfd2e8; background: #fff; border-radius: 14px; color: #18365f; }
+.dispatch-round-status > header, .dispatch-round-dialog > footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.dispatch-round-status h3, .dispatch-round-dialog h3 { margin: 0; }
+.dispatch-round-totals { margin-block: 12px; color: #29476d; }
+.dispatch-round-table { max-height: 310px; overflow: auto; }
+.dispatch-round-table table { width: 100%; min-width: 520px; border-collapse: collapse; }
+.dispatch-round-table :is(th,td) { padding: 8px; border-bottom: 1px solid #e2ebf6; text-align: left; }
+.dispatch-round-table thead th { position: sticky; top: 0; background: #eaf3ff; }
+.dispatch-round-table tbody td:not(:last-child) { font-variant-numeric: tabular-nums; }
+.dispatch-round-table small { display: block; color: #536b86; font-weight: normal; }
+.dispatch-round-table [data-progress-status="complete"] { color: #077744; }
+.dispatch-round-table :is([data-progress-status="partial"],[data-progress-status="pending"]) { color: #845900; }
+.dispatch-round-table [data-progress-status="over"] { color: #a02121; }
+.dispatch-round-dialog { width: min(680px, calc(100% - 28px)); max-height: 90dvh; padding: 20px; overflow: auto; border: 1px solid #bfd2e8; border-radius: 14px; color: #18365f; }
+.dispatch-round-dialog::backdrop { background: rgba(16, 34, 59, .55); }
+.dispatch-round-dialog > footer { margin-top: 16px; justify-content: flex-end; }
 .report-export-actions { display: grid; grid-template-columns: 1fr repeat(3, 118px); align-items: center; gap: 10px; }
 .report-export-actions > div b, .report-export-actions > div small { display: block; }
 .report-export-actions > div b { color: #18365f; font-size: 18px; }

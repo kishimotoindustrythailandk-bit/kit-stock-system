@@ -4,6 +4,8 @@
 
 import { ChangeEvent, FormEvent, MouseEvent as ReactMouseEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { validArrangementQuantity } from "./arrangement-quantity";
+import { summarizeDispatchRound, type RoundProgress, type RoundScope } from "./dispatch-round-progress";
+import { DispatchRoundDialog, DispatchRoundPanel } from "./dispatch-round-status";
 import { dispatchMasterQr, isDispatchMasterQr, parseDispatchMasterQr } from "./dispatch-master-qr";
 import SplitTagPopup from "./split-tag-popup";
 import OperationWarningPopup from "./operation-warning-popup";
@@ -797,6 +799,8 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
   const [dispatchDueDate, setDispatchDueDate] = useState("");
   const [dispatchDueTime, setDispatchDueTime] = useState("");
   const [dispatchDueFact, setDispatchDueFact] = useState("");
+  const [dispatchRoundChecking, setDispatchRoundChecking] = useState(false);
+  const [dispatchRoundDialog, setDispatchRoundDialog] = useState<{ progress: RoundProgress; scope: RoundScope; next?: RoundScope } | null>(null);
   const [checkingTag, setCheckingTag] = useState(false);
   const [verifyRaw, setVerifyRaw] = useState("");
   const [verifyResult, setVerifyResult] = useState<VerifyResult | null>(null);
@@ -934,6 +938,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
   const stockScanRequestRef = useRef(false);
   const dispatchScanTimerRef = useRef<number | null>(null);
   const dispatchScanRequestRef = useRef(false);
+  const dispatchRoundRequestRef = useRef(false);
   const hardwareScanBufferRef = useRef("");
   const hardwareScanLastKeyRef = useRef(0);
   const hardwareScanTimerRef = useRef<number | null>(null);
@@ -999,11 +1004,11 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     return () => window.removeEventListener("popstate", onHistoryChange);
   }, [allowedPages, firstAllowedPage, monitorMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function loadDue() {
+  async function loadDue(signal?: AbortSignal) {
     setLoading(true);
     setError("");
     try {
-      const response = await fetch("/api/due", { cache: "no-store" });
+      const response = await fetch("/api/due", { cache: "no-store", signal });
       const data = await response.json() as DuePayload;
       if (!response.ok) throw new Error(data.error || "โหลดข้อมูล Due ไม่สำเร็จ");
       setPayload(data);
@@ -1570,7 +1575,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
 
   useEffect(() => {
     const scannerPage = page === "stock" || page === "stock-count" || page === "dispatch" || (page === "replacement" && canIssueReplacement);
-    if (!scannerPage || (page === "dispatch" && (!dispatchDueDate || !dispatchDueTime || !dispatchDueFact || !canEditPage("dispatch"))) || stockReceivePreview || dispatchConfirmation || replacementPreview || cameraOpen || splitTagRequest) return;
+    if (!scannerPage || (page === "dispatch" && (!dispatchDueDate || !dispatchDueTime || !dispatchDueFact || !canEditPage("dispatch") || dispatchRoundChecking || dispatchRoundDialog)) || stockReceivePreview || dispatchConfirmation || replacementPreview || cameraOpen || splitTagRequest) return;
     const activeInput = page === "stock" ? stockScanInputRef.current : page === "stock-count" ? stockCountInputRef.current : page === "replacement" ? replacementInputRef.current : tagInput.current;
     const mobileOrTouch = window.matchMedia("(max-width: 720px), (pointer: coarse)").matches;
     const focusTimer = mobileOrTouch ? null : window.setTimeout(() => activeInput?.focus(), 80);
@@ -1621,7 +1626,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       hardwareScanBufferRef.current = "";
       document.removeEventListener("keydown", onScannerKey);
     };
-  }, [page, stockReceivePreview, dispatchConfirmation, replacementPreview, cameraOpen, replacementSelectedId, splitTagRequest, dispatchKitSelection, dispatchMaster, dispatchPendingCustomer, dispatchDueDate, dispatchDueTime, dispatchDueFact, stockLocation]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [page, stockReceivePreview, dispatchConfirmation, replacementPreview, cameraOpen, replacementSelectedId, splitTagRequest, dispatchKitSelection, dispatchMaster, dispatchPendingCustomer, dispatchDueDate, dispatchDueTime, dispatchDueFact, dispatchRoundChecking, dispatchRoundDialog, stockLocation]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (page !== "stock") return;
@@ -1862,6 +1867,40 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     setDispatchMaster(null);
   }
 
+  function applyDispatchScope(next: RoundScope) {
+    resetDispatchMaster();
+    setDispatchDueDate(next.deliveryDate);
+    setDispatchDueTime(next.deliveryTime);
+    setDispatchDueFact(next.fact);
+  }
+
+  async function checkDispatchRound(next?: RoundScope) {
+    if (dispatchRoundRequestRef.current || dispatchRoundDialog || dispatchScanRequestRef.current || cameraOpen || checkingTag
+      || (next && dispatchPairPending)) return;
+    if (!dispatchScopeReady) {
+      if (next) applyDispatchScope(next);
+      return;
+    }
+    if (next && next.deliveryDate === dispatchDueDate && next.deliveryTime === dispatchDueTime && next.fact === dispatchDueFact) return;
+    const scope = { deliveryDate: dispatchDueDate, deliveryTime: dispatchDueTime, fact: dispatchDueFact };
+    clearDispatchScanTimer();
+    dispatchRoundRequestRef.current = true;
+    setDispatchRoundChecking(true);
+    try {
+      const latest = await loadDue(AbortSignal.timeout(12_000));
+      if (!latest || !Array.isArray(latest.dues)) {
+        setNotice({ type: "error", text: "ตรวจยอดล่าสุดไม่ได้ ยังไม่เปลี่ยนรอบ กรุณาลองใหม่" });
+        return;
+      }
+      const progress = summarizeDispatchRound(latest.dues, scope, dispatchPendingDueIds);
+      if (next && progress.complete) applyDispatchScope(next);
+      else setDispatchRoundDialog({ progress, scope, next });
+    } finally {
+      dispatchRoundRequestRef.current = false;
+      setDispatchRoundChecking(false);
+    }
+  }
+
   function handleExpiredDispatchMaster(code?: string) {
     if (code === "master_required" || code === "master_exhausted") setDispatchMaster(null);
   }
@@ -1870,7 +1909,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     if (typeof value === "object") value.preventDefault();
     clearDispatchScanTimer();
     const scannedValue = (typeof value === "string" ? value : rawTag).trim();
-    if (!scannedValue || checkingTag || dispatchScanRequestRef.current || dispatchConfirmation || !canEditPage("dispatch")) return;
+    if (!scannedValue || checkingTag || dispatchScanRequestRef.current || dispatchConfirmation || dispatchRoundRequestRef.current || dispatchRoundDialog || !canEditPage("dispatch")) return;
     if (!dispatchScopeReady) {
       setNotice({ type: "error", text: "กรุณาเลือกวันที่ Due รอบส่งงาน และ FAC ให้ครบก่อนสแกน" });
       return;
@@ -3184,17 +3223,21 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
   const effectiveDispatchDueDate = dispatchDueDate;
   const dispatchScopeReady = Boolean(dispatchDueDate && dispatchDueTime && dispatchDueFact);
   const dispatchPairPending = Boolean(dispatchKitSelection || dispatchPendingCustomer || dispatchConfirmation);
+  const dispatchPendingDueIds = new Set(
+    [dispatchKitSelection, ...dispatchAdditionalKitSelections].flatMap((kit) => kit && kit.pickId > 0 ? [kit.dueLineId] : []),
+  );
+  const customerPendingDue = (dispatchConfirmation ?? dispatchPendingCustomer)?.due?.id;
+  if (customerPendingDue) dispatchPendingDueIds.add(customerPendingDue);
+  const dispatchRoundProgress = dispatchScopeReady ? summarizeDispatchRound(payload.dues, {
+    deliveryDate: dispatchDueDate, deliveryTime: dispatchDueTime, fact: dispatchDueFact,
+  }, dispatchPendingDueIds) : null;
+  const dispatchScopeBusy = checkingTag || cameraOpen || dispatchRoundChecking || Boolean(dispatchRoundDialog);
   const dispatchDueTimes = useMemo(() => [...new Set(payload.dues
     .filter((due) => due.deliveryDate === effectiveDispatchDueDate)
     .map((due) => due.deliveryTime))].filter(Boolean).sort(), [payload.dues, effectiveDispatchDueDate]);
   const dispatchDueFacts = useMemo(() => [...new Set(payload.dues
     .filter((due) => due.deliveryDate === effectiveDispatchDueDate && (!dispatchDueTime || due.deliveryTime === dispatchDueTime))
     .map((due) => due.fact))].filter(Boolean).sort(), [payload.dues, effectiveDispatchDueDate, dispatchDueTime]);
-  const dispatchScopeDues = useMemo(() => dispatchableDues.filter((due) =>
-    due.deliveryDate === effectiveDispatchDueDate
-    && (!dispatchDueTime || due.deliveryTime === dispatchDueTime)
-    && (!dispatchDueFact || due.fact === dispatchDueFact)
-  ), [dispatchableDues, effectiveDispatchDueDate, dispatchDueTime, dispatchDueFact]);
 
 
 
@@ -4290,19 +4333,19 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       <section className="dispatch-scope-panel">
         <header><span>▤</span><div><h3>เลือก Due ที่จะตรวจและขายออก</h3><p>เลือกวันที่ Due รอบส่งงาน และ FAC ให้ครบก่อนสแกน Master Sample</p></div></header>
         <div className="dispatch-scope-grid">
-          <label><span>วันที่ส่งงาน *</span><select aria-label="วันที่ส่งงานสำหรับตรวจและขายออก" disabled={checkingTag || cameraOpen || dispatchPairPending} value={effectiveDispatchDueDate} onChange={(event) => { resetDispatchMaster(); setDispatchDueDate(event.target.value); setDispatchDueTime(""); setDispatchDueFact(""); }}><option value="">เลือกวันที่ส่งงาน</option>{dispatchDueDates.map((date) => <option key={date} value={date}>{formatDate(date)} · {fmt(dispatchableDues.filter((due) => due.deliveryDate === date).length)} รายการรอขาย</option>)}</select></label>
-          <label><span>รอบส่งงาน *</span><select aria-label="รอบส่งงานสำหรับตรวจและขายออก" disabled={checkingTag || cameraOpen || dispatchPairPending || !effectiveDispatchDueDate} value={dispatchDueTime} onChange={(event) => { resetDispatchMaster(); setDispatchDueTime(event.target.value); setDispatchDueFact(""); }}><option value="">เลือกรอบส่งงาน</option>{dispatchDueTimes.map((time) => <option key={time} value={time}>{time}</option>)}</select></label>
-          <label><span>FAC *</span><select aria-label="FAC สำหรับตรวจและขายออก" disabled={checkingTag || cameraOpen || dispatchPairPending || !dispatchDueTime} value={dispatchDueFact} onChange={(event) => { resetDispatchMaster(); setDispatchDueFact(event.target.value); }}><option value="">เลือก FAC</option>{dispatchDueFacts.map((fact) => <option key={fact} value={fact}>{fact}</option>)}</select></label>
-          <div className="dispatch-scope-summary"><small>ขอบเขตที่เลือก</small><b>{dispatchScopeReady ? `${formatDate(effectiveDispatchDueDate)} · รอบ ${dispatchDueTime} · ${dispatchDueFact}` : "เลือกวันที่ รอบส่งงาน และ FAC ให้ครบ"}</b>{dispatchScopeReady && <span>{fmt(dispatchScopeDues.length)} รายการ · รอขาย {fmt(dispatchScopeDues.reduce((sum, due) => sum + Number(due.arrangedQty || 0), 0))} ชิ้น</span>}</div>
+          <label><span>วันที่ส่งงาน *</span><select aria-label="วันที่ส่งงานสำหรับตรวจและขายออก" disabled={dispatchScopeBusy || dispatchPairPending} value={effectiveDispatchDueDate} onChange={(event) => void checkDispatchRound({ deliveryDate: event.target.value, deliveryTime: "", fact: "" })}><option value="">เลือกวันที่ส่งงาน</option>{dispatchDueDates.map((date) => <option key={date} value={date}>{formatDate(date)} · {fmt(dispatchableDues.filter((due) => due.deliveryDate === date).length)} รายการรอขาย</option>)}</select></label>
+          <label><span>รอบส่งงาน *</span><select aria-label="รอบส่งงานสำหรับตรวจและขายออก" disabled={dispatchScopeBusy || dispatchPairPending || !effectiveDispatchDueDate} value={dispatchDueTime} onChange={(event) => void checkDispatchRound({ deliveryDate: dispatchDueDate, deliveryTime: event.target.value, fact: "" })}><option value="">เลือกรอบส่งงาน</option>{dispatchDueTimes.map((time) => <option key={time} value={time}>{time}</option>)}</select></label>
+          <label><span>FAC *</span><select aria-label="FAC สำหรับตรวจและขายออก" disabled={dispatchScopeBusy || dispatchPairPending || !dispatchDueTime} value={dispatchDueFact} onChange={(event) => void checkDispatchRound({ deliveryDate: dispatchDueDate, deliveryTime: dispatchDueTime, fact: event.target.value })}><option value="">เลือก FAC</option>{dispatchDueFacts.map((fact) => <option key={fact} value={fact}>{fact}</option>)}</select></label>
+          <div className="dispatch-scope-summary"><small>ขอบเขตที่เลือก</small><b>{dispatchScopeReady ? `${formatDate(effectiveDispatchDueDate)} · รอบ ${dispatchDueTime} · ${dispatchDueFact}` : "เลือกวันที่ รอบส่งงาน และ FAC ให้ครบ"}</b></div>
         </div>
       </section>
       {canEditPage("dispatch") && <div className="scan-layout">
         <section className="scanner-card">
-          <div className="scanner-title"><div><h3>{!dispatchMaster ? "ขั้นตอนที่ 1: สแกน Master Sample" : dispatchPendingCustomer ? "ขั้นตอนเพิ่มเติม: สแกน KIT Tag ให้ครบ" : dispatchKitSelection ? "ขั้นตอนที่ 3: สแกน Tag ลูกค้า" : "ขั้นตอนที่ 2: สแกน KIT Tag ที่จัดงานแล้ว"}</h3><p>{dispatchPendingCustomer ? `Tag ลูกค้า ${fmt(dispatchPendingCustomer.tag?.qty || 0)} ชิ้น · KIT รวม ${fmt(dispatchPendingCustomer.stagedAvail || 0)} ชิ้น · ยังขาด ${fmt(dispatchPendingCustomer.missingQty || 0)} ชิ้น` : dispatchMaster ? "ตรวจเฉพาะ Tag ของ Part ที่ตรงกับ Master Sample" : "สแกน QR ที่ติดบนชิ้นงาน Master Sample ก่อนสแกน Tag อื่น"}</p></div><button className="camera-button" disabled={!dispatchScopeReady || checkingTag} onClick={() => { setCameraPurpose("scan"); setCameraOpen(true); }}>▣ เปิดกล้อง</button></div>
+          <div className="scanner-title"><div><h3>{!dispatchMaster ? "ขั้นตอนที่ 1: สแกน Master Sample" : dispatchPendingCustomer ? "ขั้นตอนเพิ่มเติม: สแกน KIT Tag ให้ครบ" : dispatchKitSelection ? "ขั้นตอนที่ 3: สแกน Tag ลูกค้า" : "ขั้นตอนที่ 2: สแกน KIT Tag ที่จัดงานแล้ว"}</h3><p>{dispatchPendingCustomer ? `Tag ลูกค้า ${fmt(dispatchPendingCustomer.tag?.qty || 0)} ชิ้น · KIT รวม ${fmt(dispatchPendingCustomer.stagedAvail || 0)} ชิ้น · ยังขาด ${fmt(dispatchPendingCustomer.missingQty || 0)} ชิ้น` : dispatchMaster ? "ตรวจเฉพาะ Tag ของ Part ที่ตรงกับ Master Sample" : "สแกน QR ที่ติดบนชิ้นงาน Master Sample ก่อนสแกน Tag อื่น"}</p></div><button className="camera-button" disabled={!dispatchScopeReady || dispatchScopeBusy} onClick={() => { setCameraPurpose("scan"); setCameraOpen(true); }}>▣ เปิดกล้อง</button></div>
           {dispatchMaster && <div className="dispatch-staged-note" role="status"><b>✓ Master Sample: {dispatchMaster.materialCode}</b>{dispatchMaster.partName && <> · {dispatchMaster.partName}</>}<br />{dispatchPairPending ? "ตรวจรายการเดิมให้จบหรือกดยกเลิกก่อนเปลี่ยน Master Sample" : "ใช้ Master นี้ต่อได้ หรือสแกน Master Sample ตัวใหม่เพื่อเปลี่ยน Part"}</div>}
           {dispatchKitSelection && <div className="dispatch-staged-note"><b>✓ KIT Tag ที่ยิงแล้ว {[dispatchKitSelection, ...dispatchAdditionalKitSelections].length} ใบ:</b> {[dispatchKitSelection, ...dispatchAdditionalKitSelections].map((item) => item.stockTagCode).join(" + ")} · Part {dispatchKitSelection.materialCode} <button type="button" className="text-button" disabled={checkingTag} onClick={() => { cancelDispatchPair(); setNotice(null); window.setTimeout(() => tagInput.current?.focus(), 50); }}>ยกเลิกรายการที่ค้าง</button></div>}
-          <button type="button" className="scanner-visual" aria-label="เปิดกล้องสแกนงานตรวจและขายออก" disabled={!dispatchScopeReady || checkingTag} onClick={() => { setCameraPurpose("scan"); setCameraOpen(true); }}><span className="scan-frame"><span className="qr-symbol">▦</span><b>{checkingTag ? "กำลังตรวจสอบ…" : !dispatchScopeReady ? "กรุณาเลือกวันที่ Due รอบส่งงาน และ FAC" : !dispatchMaster ? "พร้อมรับ Master Sample" : dispatchPendingCustomer ? "รอ KIT Tag เพิ่ม" : dispatchKitSelection ? "พร้อมรับ Tag ลูกค้า" : "พร้อมรับ KIT Tag"}</b><i /></span></button>
-          <form className="manual-scan" onSubmit={handleDispatchScan}><label><span>{!dispatchMaster ? "QR Master Sample" : dispatchKitSelection && !dispatchPendingCustomer ? "Tag ลูกค้า / ข้อมูลจาก QR" : "KIT Tag / ข้อมูลจาก QR"}</span><input ref={tagInput} value={rawTag} disabled={!dispatchScopeReady || checkingTag} onChange={(e) => updateDispatchScannerValue(e.target.value)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === "Tab") { const value = event.currentTarget.value.trim(); if (value) { event.preventDefault(); void handleDispatchScan(value); } } }} placeholder={!dispatchScopeReady ? "เลือกวันที่ Due รอบส่งงาน และ FAC ก่อน" : !dispatchMaster ? "ยิง QR Master Sample" : dispatchPendingCustomer ? "ยิง KIT Tag ใบถัดไป" : dispatchKitSelection ? "ยิง Tag ลูกค้า" : "ยิง KIT Tag หรือ Master Sample ตัวใหม่"} autoComplete="off" /></label><button className="button primary" disabled={!dispatchScopeReady || !rawTag.trim() || checkingTag}>{checkingTag ? "กำลังตรวจสอบ…" : "ตรวจสอบรหัสที่สแกน"}</button></form>
+          <button type="button" className="scanner-visual" aria-label="เปิดกล้องสแกนงานตรวจและขายออก" disabled={!dispatchScopeReady || dispatchScopeBusy} onClick={() => { setCameraPurpose("scan"); setCameraOpen(true); }}><span className="scan-frame"><span className="qr-symbol">▦</span><b>{checkingTag ? "กำลังตรวจสอบ…" : !dispatchScopeReady ? "กรุณาเลือกวันที่ Due รอบส่งงาน และ FAC" : !dispatchMaster ? "พร้อมรับ Master Sample" : dispatchPendingCustomer ? "รอ KIT Tag เพิ่ม" : dispatchKitSelection ? "พร้อมรับ Tag ลูกค้า" : "พร้อมรับ KIT Tag"}</b><i /></span></button>
+          <form className="manual-scan" onSubmit={handleDispatchScan}><label><span>{!dispatchMaster ? "QR Master Sample" : dispatchKitSelection && !dispatchPendingCustomer ? "Tag ลูกค้า / ข้อมูลจาก QR" : "KIT Tag / ข้อมูลจาก QR"}</span><input ref={tagInput} value={rawTag} disabled={!dispatchScopeReady || dispatchScopeBusy} onChange={(e) => updateDispatchScannerValue(e.target.value)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === "Tab") { const value = event.currentTarget.value.trim(); if (value) { event.preventDefault(); void handleDispatchScan(value); } } }} placeholder={!dispatchScopeReady ? "เลือกวันที่ Due รอบส่งงาน และ FAC ก่อน" : !dispatchMaster ? "ยิง QR Master Sample" : dispatchPendingCustomer ? "ยิง KIT Tag ใบถัดไป" : dispatchKitSelection ? "ยิง Tag ลูกค้า" : "ยิง KIT Tag หรือ Master Sample ตัวใหม่"} autoComplete="off" /></label><button className="button primary" disabled={!dispatchScopeReady || !rawTag.trim() || dispatchScopeBusy}>{checkingTag ? "กำลังตรวจสอบ…" : "ตรวจสอบรหัสที่สแกน"}</button></form>
         </section>
         <section className="tag-result" ref={tagResultRef}>
           <header><div><p>Customer Tag / Due</p><h3>{tagPreview?.due.materialCode || "รอการสแกน"}</h3></div><span className={`status ${tagPreview ? "completed" : "pending"}`}>{tagPreview ? "ขายออกสำเร็จ" : "ยังไม่มี Tag"}</span></header>
@@ -4315,6 +4358,11 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
           </> : <Empty title={!dispatchMaster ? "รอสแกน Master Sample" : dispatchPendingCustomer ? "รอสแกน KIT Tag เพิ่ม" : dispatchKitSelection ? "รอสแกน Tag ลูกค้า" : "รอสแกน KIT Tag"} text="ระบบจะขายออกได้เมื่อ Master Sample, KIT Tag ที่จัดงานแล้ว และ Tag ลูกค้าตรงกัน" />}
         </section>
       </div>}
+      {dispatchRoundProgress && <DispatchRoundPanel progress={dispatchRoundProgress} busy={dispatchRoundChecking} disabled={dispatchScopeBusy} onCheck={() => void checkDispatchRound()} />}
+      {dispatchRoundDialog && <DispatchRoundDialog progress={dispatchRoundDialog.progress}
+        scopeLabel={`${formatDate(dispatchRoundDialog.scope.deliveryDate)} · รอบ ${dispatchRoundDialog.scope.deliveryTime} · ${dispatchRoundDialog.scope.fact}`}
+        changing={Boolean(dispatchRoundDialog.next)} onClose={() => setDispatchRoundDialog(null)}
+        onContinue={() => { if (dispatchRoundDialog.next) applyDispatchScope(dispatchRoundDialog.next); setDispatchRoundDialog(null); }} />}
       <Card title="รายการขายออกและตัดยอดล่าสุด" action={allowedPages.has("history") ? <button className="text-button" onClick={() => go("history")}>ดูประวัติทั้งหมด →</button> : undefined}>
         {payload.scans.length ? <div className="table-wrap mobile-table-wrap"><table className="mobile-card-table"><thead><tr><th>วัน / เวลา</th><th>FAC</th><th>Part No.</th><th>Tag ลูกค้า</th><th className="num">จำนวนที่ตัด</th><th>ผู้ตรวจ</th></tr></thead><tbody>{payload.scans.slice(0, 8).map((scan) => <tr key={scan.id}><td data-label="วัน / เวลา">{formatDateTime(scan.createdAt)}</td><td data-label="FAC"><b>{scan.fact}</b></td><td data-label="Part No."><b>{scan.materialCode}</b></td><td data-label="Tag ลูกค้า">{scan.tagId}</td><td data-label="จำนวนที่ตัด" className="num sent"><b>{fmt(scan.qty)} {scan.unit}</b></td><td data-label="ผู้ตรวจ">{scan.scannedByName}</td></tr>)}</tbody></table></div> : <Empty text="เมื่อผู้ตรวจสแกน Tag ลูกค้า รายการจะแสดงที่นี่" />}
       </Card>
