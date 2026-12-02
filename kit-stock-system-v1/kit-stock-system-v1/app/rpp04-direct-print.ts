@@ -373,7 +373,7 @@ async function renderSplitTag(tag: Rpp04SplitTag) {
   context.drawImage(qr, 594, 88, 162, 162);
   context.font = '800 13px Arial, "Noto Sans Thai", sans-serif';
   context.textAlign = "center";
-  context.fillText(tag.kind === "delivery" ? "ตรวจสอบที่มา" : "ใช้แทน Tag เดิม", 675, 269);
+  context.fillText(tag.kind === "delivery" ? (tag.labelId.startsWith("BATCH-") ? "สแกนขายออก" : "ตรวจสอบที่มา") : "ใช้แทน Tag เดิม", 675, 269);
   context.textAlign = "left";
 
   label(context, "JOB", tag.jobNo, 20, 302, 240, 19);

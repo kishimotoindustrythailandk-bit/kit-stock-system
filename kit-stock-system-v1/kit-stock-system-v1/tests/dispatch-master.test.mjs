@@ -41,6 +41,7 @@ test("dispatch API requires a valid scoped Master, rejects wrong Part, and allow
       INSERT INTO stock_picks VALUES (1,1,1,25,0,'U','','staged'), (2,1,2,25,0,'U','','staged'), (3,2,3,25,0,'U','','staged');
     `);
     db.exec(readFileSync(new URL("../migrations/0027_dispatch_master_sessions.sql", import.meta.url), "utf8"));
+    db.exec(readFileSync(new URL("../migrations/0028_arrange_tag_batches.sql", import.meta.url), "utf8"));
     const binding = { prepare: (sql) => ({
       bind: (...args) => {
         const stmt = db.prepare(sql);
@@ -53,6 +54,7 @@ test("dispatch API requires a valid scoped Master, rejects wrong Part, and allow
       "drizzle-orm": {}, "next/headers": { cookies: async () => ({ get: () => ({ value: session }) }) },
       "../../cloudflare-auth": { getCurrentUser: async () => ({ id: 1 }), hasPermission: () => true, SESSION_COOKIE: "kit_session" },
       "../../dispatch-master-qr": qr, "../../../db": { getDb: () => ({}) }, "../../../db/schema": {},
+      "../../arrange-batch-tag": loadModule("../app/arrange-batch-tag.ts"),
       "../../../runtime/env": { getRuntimeEnv: () => ({ DB: binding }) }, "../../audit-log": {},
     });
     const scope = { deliveryDate: "2026-12-02", deliveryTime: "09:00", fact: "FAC3" };
@@ -87,6 +89,14 @@ test("dispatch API requires a valid scoped Master, rejects wrong Part, and allow
     assert.ok(replacement.token);
     assert.equal((await kit("A2", token)).code, "master_required");
     assert.equal((await kit("B1", replacement.token)).verdict, "ready");
+    const splitBatch = "BATCH-" + "A".repeat(32);
+    db.prepare("UPDATE stock_picks SET arrange_batch_id=? WHERE id=3").run(splitBatch);
+    const scanSplit = async (rawPayload) => call({ mode: "dispatch_kit_verify", rawPayload, masterToken: replacement.token });
+    assert.equal((await scanSplit("KITPICK|3|KITSTK-B1")).verdict, "not_arranged");
+    db.prepare("INSERT INTO arrange_tag_batches VALUES (?,3,3,'U','[]','2026-12-02')").run(splitBatch);
+    assert.equal((await kit("B1", replacement.token)).verdict, "not_arranged");
+    assert.equal((await scanSplit("KITPICK|1|KITSTK-B1")).verdict, "not_arranged");
+    assert.equal((await scanSplit("KITPICK|3|KITSTK-B1")).kit.pickId, 3);
     db.exec("DELETE FROM app_sessions WHERE id = 'session-a'");
     assert.equal(db.prepare("SELECT count(*) AS n FROM dispatch_master_sessions").get().n, 0);
   } finally {

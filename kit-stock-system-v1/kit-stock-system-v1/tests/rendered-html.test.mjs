@@ -191,7 +191,8 @@ test("searches created Tags and locks original printing after split labels are i
   assert.doesNotMatch(originalPrint, /tag\.status/);
   assert.match(originalPrint, /STOCK RECEIVING TAG/);
   assert.match(originalPrint, /fmt\(tag\.qty\)/);
-  assert.match(appSource, /setSplitTagRequest\(\{pickId:arrangementPreview\.pick\.id\}\)/);
+  assert.match(appSource, /<ArrangeBatchPanel active=\{activeArrangeBatch\}/);
+  assert.match(await source("../app/arrange-batch-panel.tsx"), /จบการแบ่งและพิมพ์ Tag/);
 });
 
 test("places Job close and NG management on Print Tag with Stock authorization", async () => {

@@ -220,11 +220,21 @@ export const stockPicks = sqliteTable("stock_picks", {
   stockTagId: integer("stock_tag_id").notNull().references(() => stockTags.id, { onDelete: "restrict" }),
   pickedQty: integer("picked_qty").notNull(),
   dispatchedQty: integer("dispatched_qty").notNull().default(0),
+  arrangeBatchId: text("arrange_batch_id"),
   status: text("status").notNull().default("staged"),
   pickedByName: text("picked_by_name").notNull(),
   pickedByCode: text("picked_by_code").notNull(),
   pickedAt: text("picked_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [index("stock_picks_arrange_batch_idx").on(table.arrangeBatchId, table.id)]);
+
+export const arrangeTagBatches = sqliteTable("arrange_tag_batches", {
+  id: text("id").primaryKey().notNull(),
+  stockTagId: integer("stock_tag_id").notNull(),
+  lastPickId: integer("last_pick_id").notNull(),
+  ownerCode: text("owner_code").notNull(),
+  labelsJson: text("labels_json").notNull(),
+  issuedAt: text("issued_at").notNull(),
 });
 
 export const stockDispatchLinks = sqliteTable("stock_dispatch_links", {

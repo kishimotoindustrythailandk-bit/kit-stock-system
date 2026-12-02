@@ -13,6 +13,7 @@ function fixture() {
     CREATE TABLE stock_parts(material_code TEXT PRIMARY KEY,part_name TEXT,customer TEXT,location TEXT,standard_qty INTEGER,active INTEGER);
     CREATE TABLE stock_tags(id INTEGER PRIMARY KEY AUTOINCREMENT,tag_id TEXT UNIQUE,material_code TEXT,qty INTEGER,remaining_qty INTEGER,job_no TEXT,production_date TEXT,status TEXT,printed_by_name TEXT,received_by_name TEXT,received_by_code TEXT,received_at TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE stock_job_closures(id INTEGER PRIMARY KEY AUTOINCREMENT,job_no TEXT,material_code TEXT,total_qty INTEGER,received_qty INTEGER,ng_qty INTEGER,ng_tag_count INTEGER,reason TEXT,closed_by_name TEXT,closed_by_code TEXT,closed_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE stock_picks(stock_tag_id INTEGER, arrange_batch_id TEXT);
     CREATE TABLE audit_logs(id INTEGER PRIMARY KEY AUTOINCREMENT,action_key TEXT,entity_id TEXT,detail_json TEXT,created_at TEXT);
     INSERT INTO stock_parts VALUES('PART-A','Part A','Customer','MCP',100,1);
   `);

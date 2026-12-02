@@ -26,8 +26,8 @@ function setup() {
     [4, "PART", "FAC2", "2026-10-08", "09:00"],
     [5, "OTHER", "FAC2", "2026-10-07", "09:00"],
   ]) add.run(id, part, fac, date, time);
-  const match = (time = "", fact = "") => db.prepare(select + where).get({
-    "?1": "2026-10-07", "?2": "PART", "?3": time, "?4": fact,
+  const match = (time = "", fact = "", qty = 0) => db.prepare(select + where).get({
+    "?1": "2026-10-07", "?2": "PART", "?3": time, "?4": fact, "?5": qty,
   });
   return { db, match };
 }
@@ -38,6 +38,15 @@ test("same Part on different rounds and factories matches only the chosen scope"
     assert.equal(match("09:00", "FAC2").id, 3);
     assert.equal(match("09:00", "FAC1").id, 2);
     assert.equal(match("02:00", "FAC1").id, 1);
+  } finally { db.close(); }
+});
+
+test("exact requested quantity can select the matching Due within the chosen scope", () => {
+  const { db, match } = setup();
+  try {
+    db.exec("INSERT INTO delivery_due_lines SELECT 6,do_no,seq,material_code,material_description,fact,line,shop,200,delivery_date,delivery_time FROM delivery_due_lines WHERE id=2");
+    assert.equal(match("09:00", "FAC1", 100).id, 2);
+    assert.equal(match("09:00", "FAC1", 200).id, 6);
   } finally { db.close(); }
 });
 
