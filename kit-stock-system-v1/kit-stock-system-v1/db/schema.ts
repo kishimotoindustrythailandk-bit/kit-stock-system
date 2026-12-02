@@ -304,6 +304,15 @@ export const appSessions = sqliteTable("app_sessions", {
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 });
 
+export const dispatchMasterSessions = sqliteTable("dispatch_master_sessions", {
+  sessionId: text("session_id").notNull().primaryKey().references(() => appSessions.id, { onDelete: "cascade" }),
+  token: text("token").notNull(),
+  materialCode: text("material_code").notNull(),
+  deliveryDate: text("delivery_date").notNull(),
+  deliveryTime: text("delivery_time").notNull(),
+  fact: text("fact").notNull(),
+});
+
 export const appUserPermissions = sqliteTable("app_user_permissions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   userId: integer("user_id").notNull().references(() => appUsers.id, { onDelete: "cascade" }),

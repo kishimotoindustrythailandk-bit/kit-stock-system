@@ -1,5 +1,7 @@
 import { and, desc, eq, sql } from "drizzle-orm";
-import { getCurrentUser, hasPermission } from "../../cloudflare-auth";
+import { cookies } from "next/headers";
+import { getCurrentUser, hasPermission, SESSION_COOKIE } from "../../cloudflare-auth";
+import { parseDispatchMasterQr } from "../../dispatch-master-qr";
 import { getDb } from "../../../db";
 import { deliveryDueLines, deliveryImports, deliveryTagReceipts, deliveryTagScans } from "../../../db/schema";
 import { getRuntimeEnv } from "../../../runtime/env";
@@ -51,7 +53,7 @@ function dispatchScopeFromPayload(payload: Record<string, unknown>): DispatchSco
   const deliveryTime = String(payload.deliveryTime ?? "").trim().slice(0, 5);
   const fact = String(payload.fact ?? "").trim().toUpperCase().slice(0, 40);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate)) return null;
-  if (deliveryTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(deliveryTime)) return null;
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(deliveryTime) || !fact) return null;
   return { deliveryDate, deliveryTime, fact };
 }
 
@@ -65,6 +67,34 @@ function inDispatchScope(row: { deliveryDate: string; deliveryTime: string; fact
 
 function dispatchScopeText(scope: DispatchScope) {
   return `${scope.deliveryDate} / รอบ ${scope.deliveryTime || "ทั้งหมด"} / ${scope.fact || "ทุก FAC"}`;
+}
+
+async function hasOpenMasterDue(db: D1Database, scope: DispatchScope, materialCode: string) {
+  return Boolean(await db.prepare(`
+    SELECT 1 FROM delivery_due_lines d
+    WHERE d.delivery_date = ?1 AND d.delivery_time = ?2 AND d.fact = ?3 AND d.material_code = ?4
+      AND d.req_qty > coalesce((SELECT sum(s.qty) FROM delivery_tag_scans s WHERE s.due_line_id = d.id), 0)
+    LIMIT 1
+  `).bind(scope.deliveryDate, scope.deliveryTime, scope.fact, materialCode).first());
+}
+
+async function selectDispatchMaster(db: D1Database, sessionId: string, scope: DispatchScope, rawPayload: string) {
+  const materialCode = parseDispatchMasterQr(rawPayload);
+  if (!materialCode) return Response.json({ error: "กรุณาสแกน QR Master Sample จากทะเบียน Part ก่อน" }, { status: 400 });
+  const part = await db.prepare("SELECT part_name AS partName FROM stock_parts WHERE material_code = ?1 AND active = 1")
+    .bind(materialCode).first<{ partName: string }>();
+  if (!part) return Response.json({ error: "ไม่พบ Part ที่ใช้งานในทะเบียน Part สำหรับ Master Sample นี้" }, { status: 404 });
+  if (!await hasOpenMasterDue(db, scope, materialCode)) {
+    return Response.json({ error: `Part ${materialCode} ไม่มีงานคงเหลือใน Due / รอบ / FAC ที่เลือก` }, { status: 409 });
+  }
+  const token = crypto.randomUUID();
+  await db.prepare(`
+    INSERT INTO dispatch_master_sessions (session_id, token, material_code, delivery_date, delivery_time, fact)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+    ON CONFLICT(session_id) DO UPDATE SET token = excluded.token, material_code = excluded.material_code,
+      delivery_date = excluded.delivery_date, delivery_time = excluded.delivery_time, fact = excluded.fact
+  `).bind(sessionId, token, materialCode, scope.deliveryDate, scope.deliveryTime, scope.fact).run();
+  return Response.json({ token, materialCode, partName: part.partName }, { headers: { "Cache-Control": "no-store" } });
 }
 
 type SelectedKitTag = { pickId: number; stockTagCode: string };
@@ -132,7 +162,7 @@ function resolveSelectedPicks<T extends DispatchPickCandidate>(
   return resolved || [];
 }
 
-async function verifyKitTag(rawPayload: string, scope: DispatchScope) {
+async function verifyKitTag(rawPayload: string, scope: DispatchScope, masterMaterialCode: string) {
   const { DB } = getRuntimeEnv();
   if (!DB) throw new Error("ไม่พบการเชื่อมต่อ D1");
   let stockTagCode = "";
@@ -167,6 +197,9 @@ async function verifyKitTag(rawPayload: string, scope: DispatchScope) {
   }>();
   if (!rows.results.length) {
     return Response.json({ action: "dispatch_kit_verify", verdict: "not_arranged", message: `ไม่พบ KIT Tag ${stockTagCode} ในงานที่จัดรอขายของ ${dispatchScopeText(scope)}` });
+  }
+  if (rows.results.some((row) => row.materialCode !== masterMaterialCode)) {
+    return Response.json({ action: "dispatch_kit_verify", verdict: "wrong_master", message: `KIT Tag ไม่ตรงกับ Master Sample ${masterMaterialCode}` });
   }
   if (rows.results.length > 1) {
     // Tag เศษยังคงใช้รหัส KIT Tag ต้นทาง จึงอาจถูกจัดเข้า Due เดียวกัน
@@ -279,7 +312,7 @@ async function resolveCustomerDue(tag: ReturnType<typeof parseCustomerTag>, scop
 // แต่ "อ่านอย่างเดียว" ไม่แตะ Stock หรือ Due — ให้ผู้ตรวจเทียบรูป master กับของจริง
 // ในกล่องก่อน แล้วจึงไปกดขายออกจริง คืน verdict เสมอ (ไม่ throw) เพื่อบอกสาเหตุ
 // ที่หน้าจอได้ครบทุกกรณี
-async function verifyCustomerTag(rawPayload: string, scope?: DispatchScope | null, selectedKits: SelectedKitTag[] = []) {
+async function verifyCustomerTag(rawPayload: string, scope?: DispatchScope | null, selectedKits: SelectedKitTag[] = [], masterMaterialCode?: string) {
   const { DB } = getRuntimeEnv();
   if (!DB) throw new Error("ไม่พบการเชื่อมต่อ D1");
   const db = getDb();
@@ -291,6 +324,9 @@ async function verifyCustomerTag(rawPayload: string, scope?: DispatchScope | nul
     return Response.json({ action: "verify", verdict: "bad_tag", message: error instanceof Error ? error.message : "อ่าน Tag ไม่ได้" });
   }
 
+  if (masterMaterialCode && tag.materialCode !== masterMaterialCode) {
+    return Response.json({ action: "verify", verdict: "bad_tag", tag, message: `Tag ลูกค้าไม่ตรงกับ Master Sample ${masterMaterialCode}` });
+  }
   const part = await DB.prepare("SELECT part_name AS partName, customer FROM stock_parts WHERE material_code = ?1 LIMIT 1")
     .bind(tag.materialCode).first<{ partName: string; customer: string }>();
   const image = await DB.prepare("SELECT 1 AS ok FROM part_master_images WHERE material_code = ?1 LIMIT 1")
@@ -484,15 +520,36 @@ export async function POST(request: Request) {
     const payload = await request.json() as Record<string, unknown> & { rawPayload?: string; mode?: string };
     if (payload.mode === "verify") return await verifyCustomerTag(payload.rawPayload ?? "");
     const dispatchScope = dispatchScopeFromPayload(payload);
-    if (!dispatchScope) return Response.json({ error: "กรุณาเลือกวันที่ส่งงานก่อนตรวจและขายออก" }, { status: 400 });
-    if (payload.mode === "dispatch_kit_verify") return await verifyKitTag(payload.rawPayload ?? "", dispatchScope);
+    if (!dispatchScope) return Response.json({ error: "กรุณาเลือกวันที่ Due รอบส่งงาน และ FAC ให้ครบก่อนสแกน" }, { status: 400 });
+    const sessionId = (await cookies()).get(SESSION_COOKIE)?.value;
+    if (!sessionId) return Response.json({ error: "กรุณาเข้าสู่ระบบ" }, { status: 401 });
+    const dispatchDb = getRuntimeEnv().DB;
+    if (!dispatchDb) throw new Error("ไม่พบการเชื่อมต่อ D1");
+    if (payload.mode === "dispatch_master_verify") {
+      if (!hasPermission(user, "dispatch-edit")) return Response.json({ error: "บัญชีนี้ไม่มีสิทธิ์สแกน Master Sample เพื่อขายออก" }, { status: 403 });
+      return await selectDispatchMaster(dispatchDb, sessionId, dispatchScope, payload.rawPayload ?? "");
+    }
+    const masterToken = typeof payload.masterToken === "string" ? payload.masterToken : "";
+    const master = masterToken && await dispatchDb.prepare(`
+      SELECT m.material_code AS materialCode FROM dispatch_master_sessions m
+      INNER JOIN stock_parts p ON p.material_code = m.material_code AND p.active = 1
+      WHERE m.session_id = ?1 AND m.token = ?2 AND m.delivery_date = ?3 AND m.delivery_time = ?4 AND m.fact = ?5
+    `).bind(sessionId, masterToken, dispatchScope.deliveryDate, dispatchScope.deliveryTime, dispatchScope.fact).first<{ materialCode: string }>();
+    if (!master) return Response.json({ code: "master_required", error: "กรุณาสแกน Master Sample สำหรับ Due / รอบ / FAC นี้ก่อน" }, { status: 409 });
+    if (!await hasOpenMasterDue(dispatchDb, dispatchScope, master.materialCode)) {
+      return Response.json({ code: "master_exhausted", error: `Part ${master.materialCode} ไม่มีงานคงเหลือในรอบนี้ กรุณาสแกน Master Sample ตัวใหม่` }, { status: 409 });
+    }
+    if (payload.mode === "dispatch_kit_verify") return await verifyKitTag(payload.rawPayload ?? "", dispatchScope, master.materialCode);
     const selectedKits = selectedKitsFromPayload(payload);
     if (!selectedKits.length) {
       return Response.json({ error: "กรุณาสแกน KIT Tag ที่จัดงานแล้วก่อนสแกน Tag ลูกค้า" }, { status: 400 });
     }
-    if (payload.mode === "dispatch_verify") return await verifyCustomerTag(payload.rawPayload ?? "", dispatchScope, selectedKits);
+    if (payload.mode === "dispatch_verify") return await verifyCustomerTag(payload.rawPayload ?? "", dispatchScope, selectedKits, master.materialCode);
     if (!hasPermission(user, "dispatch-edit")) return Response.json({ error: "บัญชีนี้ดูข้อมูลได้ แต่ไม่มีสิทธิ์ขายออกและตัดยอด" }, { status: 403 });
     const tag = parseCustomerTag(payload.rawPayload ?? "");
+    if (tag.materialCode !== master.materialCode) {
+      return Response.json({ error: `Tag ลูกค้าไม่ตรงกับ Master Sample ${master.materialCode}` }, { status: 409 });
+    }
     const db = getDb();
     const duplicate = await db.select({ id: deliveryTagScans.id }).from(deliveryTagScans)
       .where(eq(deliveryTagScans.tagId, tag.tagId)).limit(1);

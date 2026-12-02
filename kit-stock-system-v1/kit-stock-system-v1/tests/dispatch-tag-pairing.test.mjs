@@ -11,8 +11,8 @@ test("dispatch requires a previously arranged KIT Tag before customer Tag", () =
   assert.match(api, /mode === "dispatch_kit_verify"/);
   assert.match(api, /กรุณาสแกน KIT Tag ที่จัดงานแล้วก่อนสแกน Tag ลูกค้า/);
   assert.match(api, /p\.due_line_id = \?1/);
-  assert.match(app, /ขั้นตอนที่ 1: สแกน KIT Tag ที่จัดงานแล้ว/);
-  assert.match(app, /ขั้นตอนที่ 2: สแกน Tag ลูกค้า/);
+  assert.match(app, /ขั้นตอนที่ 2: สแกน KIT Tag ที่จัดงานแล้ว/);
+  assert.match(app, /ขั้นตอนที่ 3: สแกน Tag ลูกค้า/);
   assert.match(app, /dispatchKitSelection && !dispatchPendingCustomer/);
 });
 
@@ -29,7 +29,7 @@ test("dispatch blocks mismatched Part, quantity and Due", () => {
   assert.match(api, /จำนวน KIT Tag รวมเกิน Tag ลูกค้า/);
   assert.match(api, /selectedWaitingQty !== Number\(tag\.qty\)/);
   assert.match(app, /เก็บ KIT Tag \/ สแกนลูกค้าใหม่/);
-  assert.match(app, /ล้างทั้งหมด \/ เริ่มใหม่/);
+  assert.match(app, /cancelDispatchPair\(\)[^\n]+ยกเลิกรายการที่ค้าง/);
 });
 
 test("successful dispatch records every scanned KIT Tag against one customer Tag", () => {

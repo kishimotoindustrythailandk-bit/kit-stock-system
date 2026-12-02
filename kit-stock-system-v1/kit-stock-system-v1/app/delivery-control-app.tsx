@@ -4,6 +4,7 @@
 
 import { ChangeEvent, FormEvent, MouseEvent as ReactMouseEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { validArrangementQuantity } from "./arrangement-quantity";
+import { dispatchMasterQr, isDispatchMasterQr, parseDispatchMasterQr } from "./dispatch-master-qr";
 import SplitTagPopup from "./split-tag-popup";
 import OperationWarningPopup from "./operation-warning-popup";
 import { reportOperationWarning } from "./operation-warning";
@@ -791,6 +792,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
   const [dispatchConfirmation, setDispatchConfirmation] = useState<VerifyResult | null>(null);
   const [dispatchPendingCustomer, setDispatchPendingCustomer] = useState<VerifyResult | null>(null);
   const [dispatchKitSelection, setDispatchKitSelection] = useState<DispatchKitSelection | null>(null);
+  const [dispatchMaster, setDispatchMaster] = useState<{ token: string; materialCode: string; partName: string } | null>(null);
   const [dispatchAdditionalKitSelections, setDispatchAdditionalKitSelections] = useState<DispatchKitSelection[]>([]);
   const [dispatchDueDate, setDispatchDueDate] = useState("");
   const [dispatchDueTime, setDispatchDueTime] = useState("");
@@ -981,6 +983,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       if (monitorMode) return;
       const requestedPage = pageFromUrl();
       const nextPage = requestedPage && allowedPages.has(requestedPage) ? requestedPage : firstAllowedPage;
+      if (nextPage !== "dispatch") clearDispatchScanTimer();
       window.localStorage.setItem("kit-current-page", nextPage);
       setPage(nextPage);
       if (nextPage !== "stock") {
@@ -1011,6 +1014,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
         setFilterDate(dates.includes(today) ? today : dates.at(-1) || "");
       }
       if (!selectedScan && data.scans.length) setSelectedScan(data.scans[0]);
+      return data;
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "โหลดข้อมูล Due ไม่สำเร็จ");
     } finally {
@@ -1562,11 +1566,11 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       const stream = videoElement?.srcObject;
       if (stream instanceof MediaStream) stream.getTracks().forEach((track) => track.stop());
     };
-  }, [cameraOpen, cameraPurpose, page, dispatchKitSelection, dispatchPendingCustomer, stockLocation]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cameraOpen, cameraPurpose, page, dispatchKitSelection, dispatchPendingCustomer, dispatchMaster, dispatchDueDate, dispatchDueTime, dispatchDueFact, stockLocation]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const scannerPage = page === "stock" || page === "stock-count" || page === "dispatch" || (page === "replacement" && canIssueReplacement);
-    if (!scannerPage || stockReceivePreview || dispatchConfirmation || replacementPreview || cameraOpen || splitTagRequest) return;
+    if (!scannerPage || (page === "dispatch" && (!dispatchDueDate || !dispatchDueTime || !dispatchDueFact || !canEditPage("dispatch"))) || stockReceivePreview || dispatchConfirmation || replacementPreview || cameraOpen || splitTagRequest) return;
     const activeInput = page === "stock" ? stockScanInputRef.current : page === "stock-count" ? stockCountInputRef.current : page === "replacement" ? replacementInputRef.current : tagInput.current;
     const mobileOrTouch = window.matchMedia("(max-width: 720px), (pointer: coarse)").matches;
     const focusTimer = mobileOrTouch ? null : window.setTimeout(() => activeInput?.focus(), 80);
@@ -1617,7 +1621,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       hardwareScanBufferRef.current = "";
       document.removeEventListener("keydown", onScannerKey);
     };
-  }, [page, stockReceivePreview, dispatchConfirmation, replacementPreview, cameraOpen, replacementSelectedId, splitTagRequest, dispatchKitSelection, stockLocation]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [page, stockReceivePreview, dispatchConfirmation, replacementPreview, cameraOpen, replacementSelectedId, splitTagRequest, dispatchKitSelection, dispatchMaster, dispatchPendingCustomer, dispatchDueDate, dispatchDueTime, dispatchDueFact, stockLocation]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (page !== "stock") return;
@@ -1838,10 +1842,77 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     }, 320);
   }
 
+  function clearDispatchScanTimer() {
+    if (dispatchScanTimerRef.current !== null) window.clearTimeout(dispatchScanTimerRef.current);
+    dispatchScanTimerRef.current = null;
+  }
+
+  function cancelDispatchPair() {
+    clearDispatchScanTimer();
+    setRawTag("");
+    setDispatchKitSelection(null);
+    setDispatchAdditionalKitSelections([]);
+    setDispatchPendingCustomer(null);
+    setDispatchConfirmation(null);
+    setTagPreview(null);
+  }
+
+  function resetDispatchMaster() {
+    cancelDispatchPair();
+    setDispatchMaster(null);
+  }
+
+  function handleExpiredDispatchMaster(code?: string) {
+    if (code === "master_required" || code === "master_exhausted") setDispatchMaster(null);
+  }
+
   function handleDispatchScan(value?: string | FormEvent) {
-    return dispatchKitSelection && !dispatchPendingCustomer
-      ? previewDispatchTag(value)
-      : previewDispatchKitTag(value);
+    if (typeof value === "object") value.preventDefault();
+    clearDispatchScanTimer();
+    const scannedValue = (typeof value === "string" ? value : rawTag).trim();
+    if (!scannedValue || checkingTag || dispatchScanRequestRef.current || dispatchConfirmation || !canEditPage("dispatch")) return;
+    if (!dispatchScopeReady) {
+      setNotice({ type: "error", text: "กรุณาเลือกวันที่ Due รอบส่งงาน และ FAC ให้ครบก่อนสแกน" });
+      return;
+    }
+    if (isDispatchMasterQr(scannedValue) || !dispatchMaster) {
+      if (dispatchPairPending) {
+        setRawTag("");
+        setNotice({ type: "error", text: "กรุณาตรวจรายการเดิมให้จบ หรือกดยกเลิกรายการที่ค้างก่อนสแกน Master Sample" });
+        return;
+      }
+      return selectDispatchMaster(scannedValue);
+    }
+    return dispatchKitSelection && !dispatchPendingCustomer ? previewDispatchTag(scannedValue) : previewDispatchKitTag(scannedValue);
+  }
+
+  async function selectDispatchMaster(rawPayload: string) {
+    if (!parseDispatchMasterQr(rawPayload)) {
+      setNotice({ type: "error", text: "กรุณาสแกน QR Master Sample จากทะเบียน Part ก่อนสแกน KIT Tag หรือ Tag ลูกค้า" });
+      setRawTag("");
+      return;
+    }
+    dispatchScanRequestRef.current = true;
+    setCheckingTag(true);
+    setNotice(null);
+    try {
+      const response = await fetch("/api/due", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mode: "dispatch_master_verify", rawPayload, deliveryDate: effectiveDispatchDueDate, deliveryTime: dispatchDueTime, fact: dispatchDueFact }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      const result = await response.json() as { token?: string; materialCode?: string; partName?: string; error?: string };
+      if (!response.ok || !result.token || !result.materialCode) throw new Error(result.error || "ตรวจสอบ Master Sample ไม่สำเร็จ");
+      setDispatchMaster({ token: result.token, materialCode: result.materialCode, partName: result.partName || "" });
+      setNotice({ type: "success", text: `Master Sample ${result.materialCode} พร้อมตรวจ กรุณาสแกน KIT Tag ที่จัดงานแล้ว` });
+    } catch (caught) {
+      setNotice({ type: "error", text: caught instanceof Error ? caught.message : "ตรวจสอบ Master Sample ไม่สำเร็จ" });
+    } finally {
+      setRawTag("");
+      dispatchScanRequestRef.current = false;
+      setCheckingTag(false);
+      window.setTimeout(() => tagInput.current?.focus(), 80);
+    }
   }
 
   async function previewDispatchKitTag(value?: string | FormEvent) {
@@ -1852,10 +1923,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       dispatchScanTimerRef.current = null;
     }
     const scannedValue = typeof value === "string" ? value.trim() : rawTag.trim();
-    if (!effectiveDispatchDueDate) {
-      setNotice({ type: "error", text: "กรุณาเลือกวันที่ส่งงานก่อนสแกน KIT Tag" });
-      return;
-    }
+    if (!dispatchScopeReady || !dispatchMaster) return;
     if (!scannedValue || dispatchScanRequestRef.current) return;
     dispatchScanRequestRef.current = true;
     setCheckingTag(true);
@@ -1868,9 +1936,10 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     try {
       const response = await fetch("/api/due", {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ rawPayload: scannedValue, mode: "dispatch_kit_verify", deliveryDate: effectiveDispatchDueDate, deliveryTime: dispatchDueTime, fact: dispatchDueFact }),
+        body: JSON.stringify({ rawPayload: scannedValue, mode: "dispatch_kit_verify", masterToken: dispatchMaster.token, deliveryDate: effectiveDispatchDueDate, deliveryTime: dispatchDueTime, fact: dispatchDueFact }),
       });
-      const result = await response.json() as { verdict?: string; message?: string; kit?: DispatchKitSelection; error?: string };
+      const result = await response.json() as { verdict?: string; message?: string; kit?: DispatchKitSelection; error?: string; code?: string };
+      handleExpiredDispatchMaster(result.code);
       if (!response.ok || result.verdict !== "ready" || !result.kit) throw new Error(result.error || result.message || "ไม่พบ KIT Tag ที่จัดงานแล้ว");
       const currentSelections = dispatchKitSelection
         ? [dispatchKitSelection, ...dispatchAdditionalKitSelections]
@@ -1909,10 +1978,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       dispatchScanTimerRef.current = null;
     }
     const scannedValue = typeof value === "string" ? value.trim() : rawTag.trim();
-    if (!effectiveDispatchDueDate) {
-      setNotice({ type: "error", text: "กรุณาเลือกวันที่ส่งงานก่อนสแกน Tag ลูกค้า" });
-      return;
-    }
+    if (!dispatchScopeReady || !dispatchMaster) return;
     const selectedKits = selectionsOverride || (dispatchKitSelection ? [dispatchKitSelection, ...dispatchAdditionalKitSelections] : []);
     if (!selectedKits.length) {
       setNotice({ type: "error", text: "กรุณาสแกน KIT Tag ที่จัดงานแล้วก่อน" });
@@ -1930,14 +1996,15 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       const response = await fetch("/api/due", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ rawPayload: scannedValue, mode: "dispatch_verify", selectedKits: selectedKits.map(({ pickId, stockTagCode }) => ({ pickId, stockTagCode })), deliveryDate: effectiveDispatchDueDate, deliveryTime: dispatchDueTime, fact: dispatchDueFact }),
+        body: JSON.stringify({ rawPayload: scannedValue, mode: "dispatch_verify", masterToken: dispatchMaster.token, selectedKits: selectedKits.map(({ pickId, stockTagCode }) => ({ pickId, stockTagCode })), deliveryDate: effectiveDispatchDueDate, deliveryTime: dispatchDueTime, fact: dispatchDueFact }),
         signal: controller.signal,
       });
       const contentType = response.headers.get("content-type") || "";
       const result = contentType.includes("application/json")
-        ? await response.json() as VerifyResult & { error?: string }
+        ? await response.json() as VerifyResult & { error?: string; code?: string }
         : { action: "verify" as const, verdict: "bad_tag" as const, error: response.redirected ? "เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่" : "ระบบตอบกลับไม่ถูกต้อง กรุณาลองสแกนใหม่" };
       const responseError = "error" in result ? result.error : undefined;
+      if ("code" in result) handleExpiredDispatchMaster(result.code);
       const responseMessage = "message" in result ? result.message : undefined;
       if (!response.ok || !contentType.includes("application/json")) throw new Error(responseError || responseMessage || "ตรวจสอบ Tag ไม่สำเร็จ");
       setRawTag(scannedValue);
@@ -1965,7 +2032,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
 
   async function confirmDispatch() {
     const rawPayload = dispatchConfirmation?.tag?.rawPayload;
-    if (!rawPayload || !dispatchKitSelection || checkingTag) return;
+    if (!rawPayload || !dispatchKitSelection || !dispatchMaster || !dispatchScopeReady || checkingTag) return;
     setDispatchConfirmation(null);
     await processTag(rawPayload, { deliveryDate: effectiveDispatchDueDate, deliveryTime: dispatchDueTime, fact: dispatchDueFact });
   }
@@ -1975,7 +2042,8 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     event?.preventDefault();
     const scannedValue = typeof value === "string" ? value.trim() : rawTag.trim();
     const primaryKit = dispatchKitSelection;
-    if (!scannedValue || checkingTag || !primaryKit) return;
+    if (!scannedValue || checkingTag || !primaryKit || !dispatchMaster || !dispatchScopeReady || dispatchScanRequestRef.current) return;
+    dispatchScanRequestRef.current = true;
     setCheckingTag(true);
     setTagPreview(null);
     setNotice(null);
@@ -1983,9 +2051,10 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       const response = await fetch("/api/due", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ rawPayload: scannedValue, selectedKits: [primaryKit, ...dispatchAdditionalKitSelections].map(({ pickId, stockTagCode }) => ({ pickId, stockTagCode })), deliveryDate: scope?.deliveryDate || effectiveDispatchDueDate, deliveryTime: scope?.deliveryTime ?? dispatchDueTime, fact: scope?.fact ?? dispatchDueFact }),
+        body: JSON.stringify({ rawPayload: scannedValue, masterToken: dispatchMaster.token, selectedKits: [primaryKit, ...dispatchAdditionalKitSelections].map(({ pickId, stockTagCode }) => ({ pickId, stockTagCode })), deliveryDate: scope?.deliveryDate || effectiveDispatchDueDate, deliveryTime: scope?.deliveryTime ?? dispatchDueTime, fact: scope?.fact ?? dispatchDueFact }),
       });
-      const result = await response.json() as TagPreview & { action?: string; error?: string };
+      const result = await response.json() as TagPreview & { action?: string; error?: string; code?: string };
+      handleExpiredDispatchMaster(result.code);
       if (!response.ok) throw new Error(result.error || "บันทึก Tag ไม่สำเร็จ");
       setTagPreview(result);
       setRawTag("");
@@ -1993,7 +2062,13 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       setDispatchAdditionalKitSelections([]);
       setDispatchPendingCustomer(null);
       setNotice({ type: "success", text: `ขายออก ตัด Stock และ Due ${result.due.materialCode} สำเร็จ เหลือ Due ${fmt(result.due.remainingAfter)} ชิ้น` });
-      await Promise.all([loadDue(), loadStock()]);
+      const [latestDue] = await Promise.all([loadDue(), loadStock()]);
+      if (latestDue && !latestDue.dues.some((due) => due.deliveryDate === effectiveDispatchDueDate
+        && due.deliveryTime === dispatchDueTime && due.fact === dispatchDueFact
+        && due.materialCode === dispatchMaster.materialCode && due.reqQty > due.scannedQty)) {
+        setDispatchMaster(null);
+        setNotice({ type: "success", text: `ขายออกสำเร็จ · Part ${dispatchMaster.materialCode} ครบแล้วในรอบนี้ กรุณาสแกน Master Sample ตัวถัดไป` });
+      }
       window.setTimeout(() => {
         if (window.matchMedia("(max-width: 720px)").matches) tagResultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
         else tagInput.current?.focus();
@@ -2001,6 +2076,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     } catch (caught) {
       setNotice({ type: "error", text: caught instanceof Error ? caught.message : "บันทึก Tag ไม่สำเร็จ" });
     } finally {
+      dispatchScanRequestRef.current = false;
       setCheckingTag(false);
     }
   }
@@ -2703,6 +2779,43 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     }
   }
 
+  async function printDispatchMasterQr(part: StockPart) {
+    const qrValue = dispatchMasterQr(part.materialCode);
+    if (!parseDispatchMasterQr(qrValue)) return setNotice({ type: "error", text: "Part No. นี้ไม่สามารถสร้าง QR Master Sample ได้" });
+    const popup = window.open("", "_blank", "width=550,height=620");
+    if (!popup) return setNotice({ type: "error", text: "เบราว์เซอร์บล็อกหน้าพิมพ์ กรุณาอนุญาต Pop-up" });
+    popup.opener = null;
+    const doc = popup.document;
+    doc.title = "KIT · Master Sample";
+    doc.body.textContent = "กำลังสร้าง QR Master Sample…";
+    try {
+      const qrcode = await import("qrcode");
+      const qr = await qrcode.toDataURL(qrValue, { width: 360, margin: 4, errorCorrectionLevel: "M" });
+      if (popup.closed) return;
+      const style = doc.createElement("style");
+      style.textContent = "@page{margin:8mm}body{font:16px Arial,sans-serif;color:#111}section{width:75mm;border:1px solid #111;padding:5mm;text-align:center;break-inside:avoid}h1,p{margin:2mm 0;overflow-wrap:anywhere}img{width:45mm;height:45mm}button{margin-top:4mm}@media print{button{display:none}}";
+      doc.head.appendChild(style);
+      const label = doc.createElement("section");
+      const title = doc.createElement("b");
+      title.textContent = "KIT · MASTER SAMPLE";
+      const code = doc.createElement("h1");
+      code.textContent = part.materialCode;
+      const name = doc.createElement("p");
+      name.textContent = part.partName;
+      const image = doc.createElement("img");
+      image.alt = "QR Master Sample";
+      image.src = qr;
+      const print = doc.createElement("button");
+      print.textContent = "พิมพ์ QR";
+      print.onclick = () => popup.print();
+      for (const element of [title, code, name, image]) label.appendChild(element);
+      doc.body.replaceChildren(label, print);
+    } catch {
+      popup.close();
+      setNotice({ type: "error", text: "สร้าง QR Master Sample ไม่สำเร็จ" });
+    }
+  }
+
   async function printStockLocationQrs() {
     const locations = [...new Set(stock.parts.filter((part) => part.active).map((part) => part.location.trim().toUpperCase()).filter(Boolean))].sort();
     if (!locations.length) return setNotice({ type: "error", text: "ยังไม่มีรหัส Location ในทะเบียน Part" });
@@ -3068,11 +3181,9 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     && Number(due.arrangedQty || 0) > 0
   ), [payload.dues]);
   const dispatchDueDates = useMemo(() => [...new Set(payload.dues.map((due) => due.deliveryDate))].sort(), [payload.dues]);
-  const effectiveDispatchDueDate = dispatchDueDate
-    ? dispatchDueDate
-    : dispatchDueDates.includes(bangkokDateTimeKey().slice(0, 10))
-      ? bangkokDateTimeKey().slice(0, 10)
-      : dispatchDueDates[0] || "";
+  const effectiveDispatchDueDate = dispatchDueDate;
+  const dispatchScopeReady = Boolean(dispatchDueDate && dispatchDueTime && dispatchDueFact);
+  const dispatchPairPending = Boolean(dispatchKitSelection || dispatchPendingCustomer || dispatchConfirmation);
   const dispatchDueTimes = useMemo(() => [...new Set(payload.dues
     .filter((due) => due.deliveryDate === effectiveDispatchDueDate)
     .map((due) => due.deliveryTime))].filter(Boolean).sort(), [payload.dues, effectiveDispatchDueDate]);
@@ -3095,6 +3206,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     }
     setArrangeConfirmation(null);
     closeSplitTag();
+    if (next !== "dispatch") clearDispatchScanTimer();
     setPage(next);
     if (next !== "stock") {
       setStockLocation(null);
@@ -3576,7 +3688,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
               <span className="part-code-cell"><PartImagePair materialCode={part.materialCode} masterVersion={masterImage?.updatedAt} actualVersion={actualImage?.updatedAt} masterAvailable={Boolean(masterImage)} actualAvailable={Boolean(actualImage)} /><span><b>{part.materialCode}</b><small>ในกล่อง: {actualImage ? "มีรูป" : "ยังไม่มี"} · Master: {masterImage ? "มีรูป" : "ยังไม่มี"}</small></span></span>
               <span>{part.partName}</span><span>{part.customer || "—"}</span><span><b>{part.location || "—"}</b></span><span>{part.standardQty > 0 ? fmt(part.standardQty) + " ชิ้น" : "ยังไม่กำหนด"}</span>
               <span><em className={"part-active " + (part.active ? "on" : "off")}>{part.active ? "ใช้งาน" : "ยกเลิก"}</em></span>
-              <span className="part-row-actions">{canEditPage("parts") ? <><button className="tiny-button" onClick={() => editPart(part)}>✎ แก้ไข</button>{user.role === "admin" && (hasTag ? <small>มีประวัติ Stock</small> : <button className="tiny-button danger-outline" disabled={Boolean(deletingPartCode)} onClick={() => void deleteStockPart(part)}>♲ {deletingPartCode === part.materialCode ? "กำลังลบ…" : "ลบ"}</button>)}</> : <small>ดูข้อมูลเท่านั้น</small>}</span>
+              <span className="part-row-actions">{part.active && <button className="tiny-button" onClick={() => void printDispatchMasterQr(part)}>พิมพ์ QR Master</button>}{canEditPage("parts") ? <><button className="tiny-button" onClick={() => editPart(part)}>✎ แก้ไข</button>{user.role === "admin" && (hasTag ? <small>มีประวัติ Stock</small> : <button className="tiny-button danger-outline" disabled={Boolean(deletingPartCode)} onClick={() => void deleteStockPart(part)}>♲ {deletingPartCode === part.materialCode ? "กำลังลบ…" : "ลบ"}</button>)}</> : <small>ดูข้อมูลเท่านั้น</small>}</span>
             </div>;
           })}</div>
           <footer>
@@ -4176,20 +4288,21 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
         <article className="dispatch-stat red"><span>!</span><div><small>สแกนไม่พบ</small><b>{fmt(unmatchedCount)}</b><em>รายการล่าสุด</em></div></article>
       </div>
       <section className="dispatch-scope-panel">
-        <header><span>▤</span><div><h3>เลือก Due ที่จะตรวจและขายออก</h3><p>เลือกวันที่ รอบส่งงาน และ FAC ก่อนสแกน Tag ลูกค้า ระบบจะตรวจเฉพาะงานในขอบเขตนี้</p></div></header>
+        <header><span>▤</span><div><h3>เลือก Due ที่จะตรวจและขายออก</h3><p>เลือกวันที่ Due รอบส่งงาน และ FAC ให้ครบก่อนสแกน Master Sample</p></div></header>
         <div className="dispatch-scope-grid">
-          <label><span>วันที่ส่งงาน *</span><select aria-label="วันที่ส่งงานสำหรับตรวจและขายออก" disabled={checkingTag} value={effectiveDispatchDueDate} onChange={(event) => { setDispatchDueDate(event.target.value); setDispatchDueTime(""); setDispatchDueFact(""); setRawTag(""); setDispatchKitSelection(null); setDispatchAdditionalKitSelections([]); setDispatchPendingCustomer(null); setDispatchConfirmation(null); setTagPreview(null); }}><option value="">เลือกวันที่ส่งงาน</option>{dispatchDueDates.map((date) => <option key={date} value={date}>{formatDate(date)} · {fmt(dispatchableDues.filter((due) => due.deliveryDate === date).length)} รายการรอขาย</option>)}</select></label>
-          <label><span>รอบส่งงาน</span><select aria-label="รอบส่งงานสำหรับตรวจและขายออก" disabled={checkingTag || !effectiveDispatchDueDate} value={dispatchDueTime} onChange={(event) => { setDispatchDueDate(effectiveDispatchDueDate); setDispatchDueTime(event.target.value); setDispatchDueFact(""); setRawTag(""); setDispatchKitSelection(null); setDispatchAdditionalKitSelections([]); setDispatchPendingCustomer(null); setDispatchConfirmation(null); setTagPreview(null); }}><option value="">ทุกรอบ</option>{dispatchDueTimes.map((time) => <option key={time} value={time}>{time}</option>)}</select></label>
-          <label><span>FAC</span><select aria-label="FAC สำหรับตรวจและขายออก" disabled={checkingTag || !effectiveDispatchDueDate} value={dispatchDueFact} onChange={(event) => { setDispatchDueDate(effectiveDispatchDueDate); setDispatchDueFact(event.target.value); setRawTag(""); setDispatchKitSelection(null); setDispatchAdditionalKitSelections([]); setDispatchPendingCustomer(null); setDispatchConfirmation(null); setTagPreview(null); }}><option value="">ทุก FAC</option>{dispatchDueFacts.map((fact) => <option key={fact} value={fact}>{fact}</option>)}</select></label>
-          <div className="dispatch-scope-summary"><small>ขอบเขตที่เลือก</small><b>{effectiveDispatchDueDate ? `${formatDate(effectiveDispatchDueDate)} · รอบ ${dispatchDueTime || "ทั้งหมด"} · ${dispatchDueFact || "ทุก FAC"}` : "ยังไม่มีงานจัดรอขาย"}</b><span>{fmt(dispatchScopeDues.length)} รายการ · รอขาย {fmt(dispatchScopeDues.reduce((sum, due) => sum + Number(due.arrangedQty || 0), 0))} ชิ้น</span></div>
+          <label><span>วันที่ส่งงาน *</span><select aria-label="วันที่ส่งงานสำหรับตรวจและขายออก" disabled={checkingTag || cameraOpen || dispatchPairPending} value={effectiveDispatchDueDate} onChange={(event) => { resetDispatchMaster(); setDispatchDueDate(event.target.value); setDispatchDueTime(""); setDispatchDueFact(""); }}><option value="">เลือกวันที่ส่งงาน</option>{dispatchDueDates.map((date) => <option key={date} value={date}>{formatDate(date)} · {fmt(dispatchableDues.filter((due) => due.deliveryDate === date).length)} รายการรอขาย</option>)}</select></label>
+          <label><span>รอบส่งงาน *</span><select aria-label="รอบส่งงานสำหรับตรวจและขายออก" disabled={checkingTag || cameraOpen || dispatchPairPending || !effectiveDispatchDueDate} value={dispatchDueTime} onChange={(event) => { resetDispatchMaster(); setDispatchDueTime(event.target.value); setDispatchDueFact(""); }}><option value="">เลือกรอบส่งงาน</option>{dispatchDueTimes.map((time) => <option key={time} value={time}>{time}</option>)}</select></label>
+          <label><span>FAC *</span><select aria-label="FAC สำหรับตรวจและขายออก" disabled={checkingTag || cameraOpen || dispatchPairPending || !dispatchDueTime} value={dispatchDueFact} onChange={(event) => { resetDispatchMaster(); setDispatchDueFact(event.target.value); }}><option value="">เลือก FAC</option>{dispatchDueFacts.map((fact) => <option key={fact} value={fact}>{fact}</option>)}</select></label>
+          <div className="dispatch-scope-summary"><small>ขอบเขตที่เลือก</small><b>{dispatchScopeReady ? `${formatDate(effectiveDispatchDueDate)} · รอบ ${dispatchDueTime} · ${dispatchDueFact}` : "เลือกวันที่ รอบส่งงาน และ FAC ให้ครบ"}</b>{dispatchScopeReady && <span>{fmt(dispatchScopeDues.length)} รายการ · รอขาย {fmt(dispatchScopeDues.reduce((sum, due) => sum + Number(due.arrangedQty || 0), 0))} ชิ้น</span>}</div>
         </div>
       </section>
       {canEditPage("dispatch") && <div className="scan-layout">
         <section className="scanner-card">
-          <div className="scanner-title"><div><h3>{dispatchPendingCustomer ? "ขั้นตอนเพิ่มเติม: สแกน KIT Tag ให้ครบ" : dispatchKitSelection ? "ขั้นตอนที่ 2: สแกน Tag ลูกค้า" : "ขั้นตอนที่ 1: สแกน KIT Tag ที่จัดงานแล้ว"}</h3><p>{dispatchPendingCustomer ? `Tag ลูกค้า ${fmt(dispatchPendingCustomer.tag?.qty || 0)} ชิ้น · KIT รวม ${fmt(dispatchPendingCustomer.stagedAvail || 0)} ชิ้น · ยังขาด ${fmt(dispatchPendingCustomer.missingQty || 0)} ชิ้น` : dispatchKitSelection ? "ระบบจะตรวจ Part จำนวน Due รอบ และ FAC ให้ตรงกับ KIT Tag ก่อนขายออก" : "ต้องเป็น KIT Tag ที่เคยสแกนในหน้าจัดงานและยังมีจำนวนรอขาย"}</p></div><button className="camera-button" disabled={!effectiveDispatchDueDate || checkingTag} onClick={() => { setCameraPurpose("scan"); setCameraOpen(true); }}>▣ เปิดกล้อง</button></div>
-          {dispatchKitSelection && <div className="dispatch-staged-note"><b>✓ KIT Tag ที่ยิงแล้ว {[dispatchKitSelection, ...dispatchAdditionalKitSelections].length} ใบ:</b> {[dispatchKitSelection, ...dispatchAdditionalKitSelections].map((item) => item.stockTagCode).join(" + ")} · Part {dispatchKitSelection.materialCode} <button type="button" className="text-button" onClick={() => { setDispatchKitSelection(null); setDispatchAdditionalKitSelections([]); setDispatchPendingCustomer(null); setRawTag(""); setDispatchConfirmation(null); window.setTimeout(() => tagInput.current?.focus(), 50); }}>ล้าง KIT Tag</button></div>}
-          <button type="button" className="scanner-visual" aria-label={dispatchKitSelection && !dispatchPendingCustomer ? "เปิดกล้องสแกน Tag ลูกค้า" : "เปิดกล้องสแกน KIT Tag"} disabled={!effectiveDispatchDueDate || checkingTag} onClick={() => { setCameraPurpose("scan"); setCameraOpen(true); }}><span className="scan-frame"><span className="qr-symbol">▦</span><b>{checkingTag ? "กำลังตรวจสอบ…" : effectiveDispatchDueDate ? dispatchPendingCustomer ? "รอ KIT Tag เพิ่ม" : dispatchKitSelection ? "พร้อมรับ Tag ลูกค้า" : "พร้อมรับ KIT Tag" : "กรุณาเลือกวันที่ส่งงาน"}</b><small>{dispatchPendingCustomer ? `กรุณายิง KIT Tag อีกใบให้ครบ ${fmt(dispatchPendingCustomer.tag?.qty || 0)} ชิ้น` : dispatchKitSelection ? "สแกน Tag ลูกค้าที่ติดกับงานชุดเดียวกัน" : "สแกน KIT Tag ที่จัดงานไว้ก่อน"}</small><i /></span></button>
-          <form className="manual-scan" onSubmit={handleDispatchScan}><label><span>{dispatchKitSelection && !dispatchPendingCustomer ? "Tag ลูกค้า / ข้อมูลจาก QR" : "KIT Tag / ข้อมูลจาก QR"}</span><input ref={tagInput} value={rawTag} disabled={!effectiveDispatchDueDate} onChange={(e) => updateDispatchScannerValue(e.target.value)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); const value = event.currentTarget.value.trim(); if (value) void handleDispatchScan(value); } }} placeholder={effectiveDispatchDueDate ? dispatchPendingCustomer ? "ยิง KIT Tag ใบถัดไป" : dispatchKitSelection ? "ยิง Tag ลูกค้า" : "ยิง KIT Tag ที่จัดงานแล้ว" : "เลือกวันที่ส่งงานก่อน"} autoComplete="off" /></label><button className="button primary" disabled={!effectiveDispatchDueDate || !rawTag.trim() || checkingTag}>{checkingTag ? "กำลังตรวจสอบ…" : dispatchPendingCustomer ? "เพิ่ม KIT Tag" : dispatchKitSelection ? "ตรวจสอบคู่ Tag" : "ตรวจสอบ KIT Tag"}</button></form>
+          <div className="scanner-title"><div><h3>{!dispatchMaster ? "ขั้นตอนที่ 1: สแกน Master Sample" : dispatchPendingCustomer ? "ขั้นตอนเพิ่มเติม: สแกน KIT Tag ให้ครบ" : dispatchKitSelection ? "ขั้นตอนที่ 3: สแกน Tag ลูกค้า" : "ขั้นตอนที่ 2: สแกน KIT Tag ที่จัดงานแล้ว"}</h3><p>{dispatchPendingCustomer ? `Tag ลูกค้า ${fmt(dispatchPendingCustomer.tag?.qty || 0)} ชิ้น · KIT รวม ${fmt(dispatchPendingCustomer.stagedAvail || 0)} ชิ้น · ยังขาด ${fmt(dispatchPendingCustomer.missingQty || 0)} ชิ้น` : dispatchMaster ? "ตรวจเฉพาะ Tag ของ Part ที่ตรงกับ Master Sample" : "สแกน QR ที่ติดบนชิ้นงาน Master Sample ก่อนสแกน Tag อื่น"}</p></div><button className="camera-button" disabled={!dispatchScopeReady || checkingTag} onClick={() => { setCameraPurpose("scan"); setCameraOpen(true); }}>▣ เปิดกล้อง</button></div>
+          {dispatchMaster && <div className="dispatch-staged-note" role="status"><b>✓ Master Sample: {dispatchMaster.materialCode}</b>{dispatchMaster.partName && <> · {dispatchMaster.partName}</>}<br />{dispatchPairPending ? "ตรวจรายการเดิมให้จบหรือกดยกเลิกก่อนเปลี่ยน Master Sample" : "ใช้ Master นี้ต่อได้ หรือสแกน Master Sample ตัวใหม่เพื่อเปลี่ยน Part"}</div>}
+          {dispatchKitSelection && <div className="dispatch-staged-note"><b>✓ KIT Tag ที่ยิงแล้ว {[dispatchKitSelection, ...dispatchAdditionalKitSelections].length} ใบ:</b> {[dispatchKitSelection, ...dispatchAdditionalKitSelections].map((item) => item.stockTagCode).join(" + ")} · Part {dispatchKitSelection.materialCode} <button type="button" className="text-button" disabled={checkingTag} onClick={() => { cancelDispatchPair(); setNotice(null); window.setTimeout(() => tagInput.current?.focus(), 50); }}>ยกเลิกรายการที่ค้าง</button></div>}
+          <button type="button" className="scanner-visual" aria-label="เปิดกล้องสแกนงานตรวจและขายออก" disabled={!dispatchScopeReady || checkingTag} onClick={() => { setCameraPurpose("scan"); setCameraOpen(true); }}><span className="scan-frame"><span className="qr-symbol">▦</span><b>{checkingTag ? "กำลังตรวจสอบ…" : !dispatchScopeReady ? "กรุณาเลือกวันที่ Due รอบส่งงาน และ FAC" : !dispatchMaster ? "พร้อมรับ Master Sample" : dispatchPendingCustomer ? "รอ KIT Tag เพิ่ม" : dispatchKitSelection ? "พร้อมรับ Tag ลูกค้า" : "พร้อมรับ KIT Tag"}</b><i /></span></button>
+          <form className="manual-scan" onSubmit={handleDispatchScan}><label><span>{!dispatchMaster ? "QR Master Sample" : dispatchKitSelection && !dispatchPendingCustomer ? "Tag ลูกค้า / ข้อมูลจาก QR" : "KIT Tag / ข้อมูลจาก QR"}</span><input ref={tagInput} value={rawTag} disabled={!dispatchScopeReady || checkingTag} onChange={(e) => updateDispatchScannerValue(e.target.value)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === "Tab") { const value = event.currentTarget.value.trim(); if (value) { event.preventDefault(); void handleDispatchScan(value); } } }} placeholder={!dispatchScopeReady ? "เลือกวันที่ Due รอบส่งงาน และ FAC ก่อน" : !dispatchMaster ? "ยิง QR Master Sample" : dispatchPendingCustomer ? "ยิง KIT Tag ใบถัดไป" : dispatchKitSelection ? "ยิง Tag ลูกค้า" : "ยิง KIT Tag หรือ Master Sample ตัวใหม่"} autoComplete="off" /></label><button className="button primary" disabled={!dispatchScopeReady || !rawTag.trim() || checkingTag}>{checkingTag ? "กำลังตรวจสอบ…" : "ตรวจสอบรหัสที่สแกน"}</button></form>
         </section>
         <section className="tag-result" ref={tagResultRef}>
           <header><div><p>Customer Tag / Due</p><h3>{tagPreview?.due.materialCode || "รอการสแกน"}</h3></div><span className={`status ${tagPreview ? "completed" : "pending"}`}>{tagPreview ? "ขายออกสำเร็จ" : "ยังไม่มี Tag"}</span></header>
@@ -4199,7 +4312,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
             <div className="cut-summary"><div className="progress-ring" style={{ "--progress": `${progress * 3.6}deg` } as React.CSSProperties}><span><b>{progress}%</b>หลังขายออก</span></div><div className="cut-numbers"><p><span>Due ทั้งหมด</span><b>{fmt(tagPreview.due.reqQty)}</b></p><p><span>ขายออกแล้ว</span><b>{fmt(tagPreview.due.projectedQty)}</b></p><p className="current"><span>จำนวน Tag ลูกค้า</span><b>{fmt(tagPreview.tag.qty)}</b></p><p><span>Due คงเหลือ</span><b>{fmt(tagPreview.due.remainingAfter)}</b></p></div></div>
             {tagPreview.stockAllocations?.length ? <div className="linked-stock-tags"><b>Traceability: Tag ลูกค้า ↔ KIT Tag / Job</b>{tagPreview.stockAllocations.map((item, index) => <span key={`${item.stockTagId}-${index}`}><strong>{item.stockTagCode || `Stock #${item.stockTagId}`}</strong> · Job {item.jobNo || "—"} · ผลิต {item.productionDate ? formatDate(item.productionDate) : "—"} · รับเข้า {item.receivedAt ? formatDateTime(item.receivedAt) : "—"} · {fmt(item.qty)} ชิ้น</span>)}</div> : null}
             <div className="scan-saved">✓ ขายออกแล้ว ลด Stock และตัด Due พร้อมบันทึก Job ที่ใช้จริง</div>
-          </> : <Empty title={dispatchKitSelection ? "รอสแกน Tag ลูกค้า" : "รอสแกน KIT Tag"} text="ระบบจะขายออกได้เมื่อสแกน KIT Tag ที่จัดงานแล้วและ Tag ลูกค้าตรงกันเท่านั้น" />}
+          </> : <Empty title={!dispatchMaster ? "รอสแกน Master Sample" : dispatchPendingCustomer ? "รอสแกน KIT Tag เพิ่ม" : dispatchKitSelection ? "รอสแกน Tag ลูกค้า" : "รอสแกน KIT Tag"} text="ระบบจะขายออกได้เมื่อ Master Sample, KIT Tag ที่จัดงานแล้ว และ Tag ลูกค้าตรงกัน" />}
         </section>
       </div>}
       <Card title="รายการขายออกและตัดยอดล่าสุด" action={allowedPages.has("history") ? <button className="text-button" onClick={() => go("history")}>ดูประวัติทั้งหมด →</button> : undefined}>
@@ -4912,7 +5025,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
           {dispatchConfirmation.stagedAvail !== undefined && <p className="dispatch-staged-note">งานที่จัดรอขายไว้ {fmt(dispatchConfirmation.stagedAvail)} ชิ้น</p>}
         </section>
       </div>
-      {(dispatchConfirmation.verdict === "ready" || dispatchConfirmation.verdict === "ready_noimg") ? <footer><button type="button" className="button secondary" onClick={() => { setDispatchConfirmation(null); setRawTag(""); }}>ยกเลิก / สแกน Tag ลูกค้าใหม่</button><button type="button" className="button confirm-dispatch-button" disabled={checkingTag} onClick={() => void confirmDispatch()}>{checkingTag ? "กำลังขายออก…" : "✓ ยืนยันขายออกและตัดยอด"}</button></footer> : dispatchConfirmation.verdict === "need_more_kit" ? <footer className="dispatch-confirm-blocked"><p>{dispatchConfirmation.message}</p><button type="button" className="button confirm-dispatch-button" onClick={() => { setDispatchConfirmation(null); setRawTag(""); window.setTimeout(() => tagInput.current?.focus(), 50); }}>สแกน KIT Tag เพิ่มอีกใบ</button><button type="button" className="button secondary" onClick={() => { setDispatchConfirmation(null); setDispatchPendingCustomer(null); setDispatchKitSelection(null); setDispatchAdditionalKitSelections([]); setRawTag(""); window.setTimeout(() => tagInput.current?.focus(), 50); }}>ยกเลิก / เริ่มใหม่</button></footer> : <footer className="dispatch-confirm-blocked"><p>ไม่สามารถขายออกได้: {dispatchConfirmation.message || "ข้อมูลไม่พร้อมขายออก"}</p><button type="button" className="button secondary" onClick={() => { setDispatchConfirmation(null); setRawTag(""); window.setTimeout(() => tagInput.current?.focus(), 50); }}>เก็บ KIT Tag / สแกนลูกค้าใหม่</button><button type="button" className="button secondary" onClick={() => { setDispatchConfirmation(null); setDispatchPendingCustomer(null); setDispatchKitSelection(null); setDispatchAdditionalKitSelections([]); setRawTag(""); window.setTimeout(() => tagInput.current?.focus(), 50); }}>ล้างทั้งหมด / เริ่มใหม่</button></footer>}
+      {(dispatchConfirmation.verdict === "ready" || dispatchConfirmation.verdict === "ready_noimg") ? <footer><button type="button" className="button secondary" onClick={() => { setDispatchConfirmation(null); setRawTag(""); }}>ยกเลิก / สแกน Tag ลูกค้าใหม่</button><button type="button" className="button confirm-dispatch-button" disabled={checkingTag} onClick={() => void confirmDispatch()}>{checkingTag ? "กำลังขายออก…" : "✓ ยืนยันขายออกและตัดยอด"}</button></footer> : dispatchConfirmation.verdict === "need_more_kit" ? <footer className="dispatch-confirm-blocked"><p>{dispatchConfirmation.message}</p><button type="button" className="button confirm-dispatch-button" onClick={() => { setDispatchConfirmation(null); setRawTag(""); window.setTimeout(() => tagInput.current?.focus(), 50); }}>สแกน KIT Tag เพิ่มอีกใบ</button><button type="button" className="button secondary" onClick={() => { cancelDispatchPair(); window.setTimeout(() => tagInput.current?.focus(), 50); }}>ยกเลิกรายการที่ค้าง</button></footer> : <footer className="dispatch-confirm-blocked"><p>ไม่สามารถขายออกได้: {dispatchConfirmation.message || "ข้อมูลไม่พร้อมขายออก"}</p><button type="button" className="button secondary" onClick={() => { setDispatchConfirmation(null); setRawTag(""); window.setTimeout(() => tagInput.current?.focus(), 50); }}>เก็บ KIT Tag / สแกนลูกค้าใหม่</button><button type="button" className="button secondary" onClick={() => { cancelDispatchPair(); window.setTimeout(() => tagInput.current?.focus(), 50); }}>ยกเลิกรายการที่ค้าง</button></footer>}
     </div></div>}
     {jobQtyAdjustment && <div className="modal-backdrop job-qty-adjust-backdrop" role="dialog" aria-modal="true" aria-labelledby="job-qty-adjust-title"><section className="job-qty-adjust-modal">
       <header><div><span>±</span><div><small>ก่อนปิดรับเข้า Job</small><h3 id="job-qty-adjust-title">ปรับจำนวนผลิตจริง</h3></div></div><button type="button" disabled={jobQtySaving} onClick={closeJobQuantityAdjustment} aria-label="ปิด">×</button></header>
