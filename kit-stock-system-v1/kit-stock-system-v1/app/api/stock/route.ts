@@ -262,7 +262,10 @@ export async function GET() {
         t.material_code AS materialCode, t.job_no AS jobNo,
         t.production_date AS productionDate, t.received_at AS receivedAt,
         d.do_no AS doNo, d.seq, d.fact, d.line, d.shop,
-        d.delivery_date AS deliveryDate, d.delivery_time AS deliveryTime
+        d.delivery_date AS deliveryDate, d.delivery_time AS deliveryTime,
+        (p.arrange_batch_id IS NULL AND p.picked_qty = t.qty AND t.qty = (
+          SELECT standard_qty FROM stock_parts WHERE material_code = t.material_code
+        )) AS useOriginalTag
       FROM stock_picks p
       INNER JOIN stock_tags t ON t.id = p.stock_tag_id
       INNER JOIN delivery_due_lines d ON d.id = p.due_line_id
@@ -1401,7 +1404,7 @@ export async function POST(request: Request) {
         }
         const tagId = parseInternalTag(clean(body.rawPayload, 1000));
         const requestedQty = Number(body.qty || 0);
-        const batchId = typeof body.arrangeBatchId === "string" ? body.arrangeBatchId : "";
+        let batchId = typeof body.arrangeBatchId === "string" ? body.arrangeBatchId : "";
         if (batchId && !/^BATCH-[A-F0-9]{32}$/.test(batchId)) return await stageWarning("รหัสชุดแบ่งงานไม่ถูกต้อง", 400);
         const hasLegacyDueId = Number.isInteger(requestedDueLineId) && requestedDueLineId > 0;
         if ((!hasLegacyDueId && !/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate)) || !Number.isInteger(requestedQty) || requestedQty < 0) {
@@ -1414,6 +1417,8 @@ export async function POST(request: Request) {
             t.qty, t.remaining_qty AS remainingQty, t.job_no AS jobNo,
             t.production_date AS productionDate, t.status,
             t.received_by_name AS receivedByName, t.received_at AS receivedAt,
+            coalesce((SELECT m.standard_qty FROM stock_parts m WHERE m.material_code=t.material_code),0) AS packQty,
+            EXISTS(SELECT 1 FROM stock_picks p WHERE p.stock_tag_id=t.id) AS previouslyPicked,
             coalesce((SELECT sum(p.picked_qty - p.dispatched_qty) FROM stock_picks p
               WHERE p.stock_tag_id = t.id AND p.status IN ('staged', 'partial')), 0) AS stagedQty,
             coalesce((SELECT sum(a.qty) FROM stock_allocations a
@@ -1422,7 +1427,7 @@ export async function POST(request: Request) {
         `).bind(tagId).first<{
           id: number; tagId: string; materialCode: string; qty: number; remainingQty: number;
           jobNo: string; productionDate: string; status: string; receivedByName: string;
-          receivedAt: string | null; stagedQty: number; legacyReservedQty: number;
+          receivedAt: string | null; stagedQty: number; legacyReservedQty: number; packQty: number; previouslyPicked: number;
         }>();
         if (!tag) return await stageWarning("ไม่พบ Tag Stock นี้ในระบบ", 404);
         if (tag.status !== "in_stock") return await stageWarning(tag.status === "printed" ? "Tag นี้ยังไม่ได้สแกนรับเข้า Stock" : "Tag นี้ขายออกหมดแล้ว", 409);
@@ -1440,6 +1445,8 @@ export async function POST(request: Request) {
             return await stageWarning(`ไม่มี Part เหลือให้จัดในวันที่ ${deliveryDate} · รอบ ${deliveryTime || "ทั้งหมด"} · ${fact || "ทุก FAC"} กรุณาเลือกรอบหรือ FAC อื่น`, 409);
           }
         }
+        const tagAvailableQty = Math.max(Number(tag.remainingQty) - Number(tag.stagedQty) - Number(tag.legacyReservedQty), 0);
+        const intactFullBox = tag.packQty > 0 && tag.qty === tag.packQty && tagAvailableQty === tag.qty && !tag.previouslyPicked;
         const dueSelect = `
           SELECT d.id, d.do_no AS doNo, d.seq, d.material_code AS materialCode,
             d.material_description AS materialDescription, d.fact, d.line, d.shop,
@@ -1466,7 +1473,7 @@ export async function POST(request: Request) {
             ORDER BY CASE WHEN ?5 > 0 AND (reqQty - scannedQty - arrangedQty) = ?5 THEN 0 ELSE 1 END,
               d.delivery_time, d.id
             LIMIT 1
-          `).bind(deliveryDate, tag.materialCode, deliveryTime, fact, requestedQty).first<StageDue>();
+          `).bind(deliveryDate, tag.materialCode, deliveryTime, fact, requestedQty || (intactFullBox ? tag.qty : 0)).first<StageDue>();
         if (!due) return await stageWarning(hasLegacyDueId ? "ไม่พบ Due ที่เลือก หรือข้อมูลถูกลบไปแล้ว" : `ไม่พบ Due ของ Part ${tag.materialCode} ที่ยังจัดไม่ครบในวันที่ ${deliveryDate} · รอบ ${deliveryTime || "ทั้งหมด"} · ${fact || "ทุก FAC"}`, 404);
         if (deliveryDate && due.deliveryDate !== deliveryDate) return await stageWarning("Due ไม่ตรงกับวันที่ส่งงานที่เลือก", 409);
         if ((deliveryTime && due.deliveryTime !== deliveryTime) || (fact && due.fact !== fact)) {
@@ -1474,7 +1481,6 @@ export async function POST(request: Request) {
         }
         if (tag.materialCode !== due.materialCode) return await stageWarning(`Part ไม่ตรงกัน: Due ต้องการ ${due.materialCode} แต่ Tag Stock เป็น ${tag.materialCode}`, 409);
         const dueOpenQty = Math.max(Number(due.reqQty) - Number(due.scannedQty) - Number(due.arrangedQty), 0);
-        const tagAvailableQty = Math.max(Number(tag.remainingQty) - Number(tag.stagedQty) - Number(tag.legacyReservedQty), 0);
         if (!dueOpenQty) return await stageWarning("Due นี้จัดงานครบแล้ว หรือส่งออกครบแล้ว", 409);
         if (!tagAvailableQty) return await stageWarning("Tag Stock นี้ไม่มีจำนวนพร้อมจัดเหลืออยู่", 409);
         const pickedQty = requestedQty > 0 ? requestedQty : Math.min(dueOpenQty, tagAvailableQty);
@@ -1484,6 +1490,26 @@ export async function POST(request: Request) {
           return Response.json({ action: "preview_stage", tag, due,
             pickedQty, tagAvailableQty, dueOpenQty,
             remainingAfter: Math.max(dueOpenQty - pickedQty, 0) });
+        }
+        const useOriginalTag = intactFullBox && pickedQty === tag.qty;
+        if (useOriginalTag) {
+          batchId = "";
+        } else if (batchId) {
+          const openBatch = await DB.prepare(`
+            SELECT p.arrange_batch_id AS id,p.picked_by_code AS ownerCode,
+              MIN(d.delivery_date = ?2 AND d.delivery_time = ?3 AND d.fact = ?4) AS sameScope
+            FROM stock_picks p JOIN delivery_due_lines d ON d.id = p.due_line_id
+            WHERE p.stock_tag_id = ?1 AND p.arrange_batch_id IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM arrange_tag_batches b WHERE b.id = p.arrange_batch_id)
+            GROUP BY p.arrange_batch_id,p.picked_by_code
+          `).bind(tag.id, due.deliveryDate, due.deliveryTime, due.fact).all<{ id: string; ownerCode: string; sameScope: number }>();
+          if (openBatch.results.length) {
+            const current = openBatch.results[0];
+            if (openBatch.results.length !== 1 || current.ownerCode !== user.employeeCode || !current.sameScope) {
+              return await stageWarning("Tag นี้มีงานแบ่งค้างในรอบอื่นหรือกับผู้จัดคนอื่น กรุณาจบงานแบ่งของรอบเดิมก่อน", 409);
+            }
+            batchId = current.id;
+          }
         }
         // จองงานแบบ atomic: ดึง stock_tag_id จาก subquery ที่คืนค่าเฉพาะเมื่อ ณ ตอนนี้
         // Tag ยัง in_stock และมีของว่างพอ (หักงานที่จัด/จองแล้ว) และ Due ยังเปิดให้จัดพอ
@@ -1499,13 +1525,19 @@ export async function POST(request: Request) {
               ?1,
               (SELECT t.id FROM stock_tags t
                 WHERE t.id = ?2 AND t.status = 'in_stock'
+                  AND (?7 = 0 OR (t.qty = ?3 AND t.remaining_qty = ?3
+                    AND EXISTS (SELECT 1 FROM stock_parts m WHERE m.material_code=t.material_code AND m.standard_qty=?3)
+                    AND NOT EXISTS (SELECT 1 FROM stock_picks b WHERE b.stock_tag_id=t.id)))
                   AND NOT EXISTS (SELECT 1 FROM stock_picks b WHERE b.stock_tag_id = t.id
                     AND b.arrange_batch_id IS NOT NULL AND b.arrange_batch_id IS NOT ?6
                     AND NOT EXISTS (SELECT 1 FROM arrange_tag_batches f WHERE f.id = b.arrange_batch_id))
                   AND (?6 IS NULL OR (
                     NOT EXISTS (SELECT 1 FROM arrange_tag_batches f WHERE f.id = ?6)
-                    AND NOT EXISTS (SELECT 1 FROM stock_picks b WHERE b.arrange_batch_id = ?6
-                      AND (b.stock_tag_id <> t.id OR b.picked_by_code <> ?5))
+                    AND NOT EXISTS (SELECT 1 FROM stock_picks b
+                      JOIN delivery_due_lines bd ON bd.id=b.due_line_id
+                      JOIN delivery_due_lines target ON target.id=?1
+                      WHERE b.arrange_batch_id = ?6 AND (b.stock_tag_id <> t.id OR b.picked_by_code <> ?5
+                        OR bd.delivery_date <> target.delivery_date OR bd.delivery_time <> target.delivery_time OR bd.fact <> target.fact))
                     AND (SELECT count(*) FROM stock_picks b WHERE b.arrange_batch_id = ?6) < 30
                   ))
                   AND t.remaining_qty
@@ -1522,7 +1554,7 @@ export async function POST(request: Request) {
                 LIMIT 1),
               ?3, 0, 'staged', ?6, ?4, ?5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
             )
-          `).bind(due.id, tag.id, pickedQty, user.displayName, user.employeeCode, batchId || null).run();
+          `).bind(due.id, tag.id, pickedQty, user.displayName, user.employeeCode, batchId || null, useOriginalTag ? 1 : 0).run();
         } catch (error) {
           const message = error instanceof Error ? error.message : "";
           if (/NOT NULL|constraint/i.test(message)) {
@@ -1541,7 +1573,8 @@ export async function POST(request: Request) {
           pick: { id: result.meta.last_row_id, dueLineId: due.id, pickedQty, dispatchedQty: 0,
             status: "staged", pickedByName: user.displayName, stockTagCode: tag.tagId,
             materialCode: tag.materialCode, jobNo: tag.jobNo, productionDate: tag.productionDate,
-            receivedAt: tag.receivedAt, doNo: due.doNo, fact: due.fact, line: due.line },
+            receivedAt: tag.receivedAt, doNo: due.doNo, fact: due.fact, line: due.line,
+            arrangeBatchId: batchId || null, useOriginalTag },
           tag,
           due: { ...due, arrangedQty: Number(due.arrangedQty) + pickedQty,
             remainingToArrange: Math.max(dueOpenQty - pickedQty, 0),

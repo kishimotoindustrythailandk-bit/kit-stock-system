@@ -10,7 +10,7 @@ import { DispatchRoundDialog, DispatchRoundPanel } from "./dispatch-round-status
 import { isDispatchMasterQr, parseDispatchMasterQr } from "./dispatch-master-qr";
 import { masterPrintLabels, renderMasterPrint } from "./dispatch-master-print";
 import SplitTagPopup from "./split-tag-popup";
-import ArrangeBatchPanel, { type OpenArrangeBatch } from "./arrange-batch-panel";
+import ArrangeBatchPanel from "./arrange-batch-panel";
 import OperationWarningPopup from "./operation-warning-popup";
 import { reportOperationWarning } from "./operation-warning";
 import DashboardControlCenter from "./dashboard-control-center";
@@ -128,6 +128,7 @@ type StockPick = {
   doNo: string; seq: number; fact: string; line: string; shop: string;
   deliveryDate: string; deliveryTime: string;
   arrangeBatchId?: string | null;
+  useOriginalTag?: boolean | number;
 };
 type StockDispatchLink = {
   id: number; customerTagId: string; qty: number; dispatchedByName: string;
@@ -832,7 +833,6 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     if(url.searchParams.has("splitLabel")){url.searchParams.delete("splitLabel");window.history.replaceState(window.history.state,"",url.pathname+url.search+url.hash);}
   }
   const [arrangementPreview, setArrangementPreview] = useState<ArrangementPreview | null>(null);
-  const [activeArrangeBatch, setActiveArrangeBatch] = useState<OpenArrangeBatch | null>(null);
   const [arrangeBatchRevision, setArrangeBatchRevision] = useState(0);
   const [arrangeBatchPrinting, setArrangeBatchPrinting] = useState(false);
   const [filterDate, setFilterDate] = useState("");
@@ -1636,7 +1636,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       hardwareScanBufferRef.current = "";
       document.removeEventListener("keydown", onScannerKey);
     };
-  }, [page, stockReceivePreview, dispatchConfirmation, replacementPreview, cameraOpen, replacementSelectedId, splitTagRequest, dispatchKitSelection, dispatchMaster, dispatchPendingCustomer, dispatchDueDate, dispatchDueTime, dispatchDueFact, dispatchRoundChecking, dispatchRoundDialog, activeArrangeBatch, arrangeBatchPrinting, arrangeConfirmation, arrangeDueDate, arrangeDueTime, arrangeDueFact, arrangeQty, stockLocation]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [page, stockReceivePreview, dispatchConfirmation, replacementPreview, cameraOpen, replacementSelectedId, splitTagRequest, dispatchKitSelection, dispatchMaster, dispatchPendingCustomer, dispatchDueDate, dispatchDueTime, dispatchDueFact, dispatchRoundChecking, dispatchRoundDialog, arrangeBatchPrinting, arrangeConfirmation, arrangeDueDate, arrangeDueTime, arrangeDueFact, arrangeQty, stockLocation]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (page !== "stock") return;
@@ -2174,7 +2174,6 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     const deliveryDate = confirmation?.deliveryDate || effectiveArrangeDueDate;
     const deliveryTime = confirmation ? confirmation.deliveryTime : arrangeDueTime;
     const fact = confirmation ? confirmation.fact : arrangeDueFact;
-    let batchId = activeArrangeBatch?.id || "";
     let warningLogged = false;
     const warn = async (message: string) => {
       setArrangeConfirmation(null);
@@ -2201,7 +2200,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     setArrangementPreview(null);
     setNotice(null);
     try {
-      if (confirmation && !batchId) batchId = "BATCH-" + crypto.randomUUID().replaceAll("-", "").toUpperCase();
+      const batchId = confirmation ? "BATCH-" + crypto.randomUUID().replaceAll("-", "").toUpperCase() : "";
       const response = await fetch("/api/stock", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -2220,27 +2219,19 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       warningLogged = Boolean(result.warningLogged);
       if (!response.ok) throw new Error(result.error || "จัดงานไม่สำเร็จ");
       if (!confirmation && result.action === "preview_stage") {
-        if (activeArrangeBatch && result.tag.tagId !== activeArrangeBatch.stockTagCode) {
-          await warn("ชุดนี้ยังไม่จบ กรุณาสแกน Tag ต้นทางใบเดิม หรือจบการแบ่งก่อนเริ่ม Tag อื่น");
-          return;
-        }
         setArrangeConfirmQty(String(result.pickedQty));
         setArrangeConfirmation({ ...result, rawPayload: scannedValue, deliveryDate, deliveryTime, fact });
         return;
       }
       if (result.action !== "staged") throw new Error("ข้อมูลจัดงานไม่ถูกต้อง กรุณาสแกนใหม่");
-      if (confirmation) {
-        setActiveArrangeBatch({ id: batchId, stockTagCode: result.tag.tagId, materialCode: result.tag.materialCode,
-          boxes: (activeArrangeBatch?.boxes ?? 0) + 1, quantity: (activeArrangeBatch?.quantity ?? 0) + result.pick.pickedQty,
-          availableQty: Math.max(confirmation.tagAvailableQty - result.pick.pickedQty, 0) });
-      }
       setArrangeConfirmation(null);
       setArrangementPreview(result);
       setArrangeTag("");
       setArrangeQty("");
       setNotice({
         type: "success",
-        text: `จัด ${fmt(result.pick.pickedQty)} ชิ้นจาก Job ${result.tag.jobNo} รอขายออก — ย้ายยอดจาก Stock พร้อมใช้ไปจัดงานรอส่งแล้ว`,
+        text: `จัด ${fmt(result.pick.pickedQty)} ชิ้นจาก Job ${result.tag.jobNo} รอขายออก${result.pick.useOriginalTag
+          ? " — กล่องเต็ม ใช้ Tag เดิม ไม่ต้องพิมพ์" : " — พิมพ์ Tag งานแบ่งเมื่อจัดเสร็จทั้งรอบ"}`,
       });
       await Promise.all([loadDue(), loadStock()]);
       window.setTimeout(() => {
@@ -4253,7 +4244,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
               </button>
               <div className="arrange-result-card">
                 {arrangementPreview ? <>
-                  <div className="arrange-success"><span>✓</span><b>จัดงานสำเร็จ!</b></div>
+                  <div className="arrange-success"><span>✓</span><b>{arrangementPreview.pick.useOriginalTag ? "จัดกล่องเต็มแล้ว · ใช้ Tag เดิม" : "จัดงานสำเร็จ!"}</b></div>
                   <div className="arrange-part-result"><PartImage materialCode={arrangementPreview.due.materialCode} compact /><div><small>Part No.</small><b>{arrangementPreview.due.materialCode}</b><p>{arrangementPreview.due.materialDescription || "ไม่ระบุชื่อชิ้นงาน"}</p></div></div>
                   <dl><div><dt>รอบ / FAC</dt><dd>{arrangementPreview.due.deliveryTime} / {arrangementPreview.due.fact}</dd></div><div><dt>Job</dt><dd>{arrangementPreview.tag.jobNo}</dd></div><div><dt>Due ทั้งหมด</dt><dd>{fmt(arrangementPreview.due.reqQty)} ชิ้น</dd></div><div><dt>จัดครั้งนี้</dt><dd>{fmt(arrangementPreview.pick.pickedQty)} ชิ้น</dd></div><div><dt>Due เหลือจัด</dt><dd>{fmt(arrangementPreview.due.remainingToArrange)} ชิ้น</dd></div></dl>
                 </> : effectiveArrangeDueDate ? <>
@@ -4269,22 +4260,22 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
               <button className="button primary" disabled={!effectiveArrangeDueDate || !arrangeTag.trim() || checkingTag}>{checkingTag ? "กำลังจัดงาน…" : "ตรวจสอบก่อนจัดงาน"}</button>
             </form>
             <div className="arrange-help">ⓘ ขั้นตอนนี้ย้ายยอดจาก Stock พร้อมใช้ไปจัดงานรอส่ง คงเหลือรวมไม่ลดจนกว่าจะขายออก</div>
-            <ArrangeBatchPanel active={activeArrangeBatch} onActive={setActiveArrangeBatch} revision={arrangeBatchRevision}
+            <ArrangeBatchPanel scope={{ deliveryDate: effectiveArrangeDueDate, deliveryTime: arrangeDueTime, fact: arrangeDueFact }} revision={arrangeBatchRevision}
               busy={checkingTag || cameraOpen || Boolean(arrangeConfirmation || arrangeWarning)} onPrinting={setArrangeBatchPrinting} />
           </section>}
 
           <aside className="arrange-due-panel">
             <header><span>▤</span><div><h3>เลือก Due ที่จะจัด</h3><p>เลือกวันที่ รอบส่งงาน และ FAC ก่อนสแกน Tag</p></div></header>
             <label className="arrange-scope-label" htmlFor="arrange-scope-date">วันที่ส่งงาน</label>
-            <div className="arrange-due-search"><span>◷</span><select id="arrange-scope-date" aria-label="วันที่ส่งงานสำหรับจัดงาน" disabled={checkingTag} value={effectiveArrangeDueDate} onChange={(event) => { setArrangeDueDate(event.target.value); setArrangeDueTime(""); setArrangeDueFact(""); setArrangementPreview(null); setArrangeListPage(1); }}>
+            <div className="arrange-due-search"><span>◷</span><select id="arrange-scope-date" aria-label="วันที่ส่งงานสำหรับจัดงาน" disabled={checkingTag || arrangeBatchPrinting} value={effectiveArrangeDueDate} onChange={(event) => { setArrangeDueDate(event.target.value); setArrangeDueTime(""); setArrangeDueFact(""); setArrangementPreview(null); setArrangeListPage(1); }}>
               {[...new Set([...arrangeDueDates, ...(effectiveArrangeDueDate ? [effectiveArrangeDueDate] : [])])].sort().map((date) => <option key={date} value={date}>{formatDate(date)} · {fmt(arrangeableDues.filter((due) => due.deliveryDate === date).length)} รายการ</option>)}
             </select></div>
             <label className="arrange-scope-label" htmlFor="arrange-scope-time">รอบส่งงาน</label>
-            <div className="arrange-due-search"><span>◷</span><select id="arrange-scope-time" aria-label="รอบส่งงานสำหรับจัดงาน" disabled={checkingTag || !effectiveArrangeDueDate} value={arrangeDueTime} onChange={(event) => { setArrangeDueDate(effectiveArrangeDueDate); setArrangeDueTime(event.target.value); setArrangementPreview(null); setArrangeListPage(1); }}>
+            <div className="arrange-due-search"><span>◷</span><select id="arrange-scope-time" aria-label="รอบส่งงานสำหรับจัดงาน" disabled={checkingTag || arrangeBatchPrinting || !effectiveArrangeDueDate} value={arrangeDueTime} onChange={(event) => { setArrangeDueDate(effectiveArrangeDueDate); setArrangeDueTime(event.target.value); setArrangementPreview(null); setArrangeListPage(1); }}>
               <option value="">ทุกรอบ</option>{[...new Set([...arrangeDueTimes, ...(arrangeDueTime ? [arrangeDueTime] : [])])].sort().map((time) => <option key={time} value={time}>{time}</option>)}
             </select></div>
             <label className="arrange-scope-label" htmlFor="arrange-scope-fact">FAC</label>
-            <div className="arrange-due-search"><span>▤</span><select id="arrange-scope-fact" aria-label="FAC สำหรับจัดงาน" disabled={checkingTag || !effectiveArrangeDueDate} value={arrangeDueFact} onChange={(event) => { setArrangeDueDate(effectiveArrangeDueDate); setArrangeDueFact(event.target.value); setArrangementPreview(null); setArrangeListPage(1); }}>
+            <div className="arrange-due-search"><span>▤</span><select id="arrange-scope-fact" aria-label="FAC สำหรับจัดงาน" disabled={checkingTag || arrangeBatchPrinting || !effectiveArrangeDueDate} value={arrangeDueFact} onChange={(event) => { setArrangeDueDate(effectiveArrangeDueDate); setArrangeDueFact(event.target.value); setArrangementPreview(null); setArrangeListPage(1); }}>
               <option value="">ทุก FAC</option>{[...new Set([...arrangeDueFacts, ...(arrangeDueFact ? [arrangeDueFact] : [])])].sort().map((fact) => <option key={fact} value={fact}>{fact}</option>)}
             </select></div>
             <div className="arrange-due-cards">
@@ -4335,7 +4326,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
                 <td data-label="ขายแล้ว" className="num"><b className="sent">{fmt(item.dispatchedQty || 0)}</b></td>
                 <td data-label="รอขาย" className="num"><b className={waitingQty > 0 ? "warning" : ""}>{fmt(waitingQty)}</b></td>
                 <td data-label="ผู้จัด"><b>{item.pickedByName || "—"}</b><small>{item.pickedByCode || ""}</small></td>
-                <td data-label="สถานะ"><span className={`status ${dispatchState}`}>{waitingQty <= 0 ? "ขายออกแล้ว" : Number(item.dispatchedQty || 0) > 0 ? "ขายออกบางส่วน" : "รอขายออก"}</span>{canEditPage("arrange") && waitingQty > 0 && (item.arrangeBatchId ? <small>พิมพ์จากชุดแบ่ง Tag</small> : <button className="tiny-button" type="button" onClick={() => setSplitTagRequest({pickId:item.id})}>▤ พิมพ์ Tag</button>)}</td>
+                <td data-label="สถานะ"><span className={`status ${dispatchState}`}>{waitingQty <= 0 ? "ขายออกแล้ว" : Number(item.dispatchedQty || 0) > 0 ? "ขายออกบางส่วน" : "รอขายออก"}</span>{canEditPage("arrange") && waitingQty > 0 && (item.useOriginalTag ? <small>กล่องเต็ม · ใช้ Tag เดิม</small> : item.arrangeBatchId ? <small>พิมพ์จากชุดแบ่ง Tag ของรอบ</small> : <button className="tiny-button" type="button" onClick={() => setSplitTagRequest({pickId:item.id})}>▤ พิมพ์ Tag</button>)}</td>
               </tr>;
             })}
           </tbody></table></div> : <Empty title="ยังไม่มีรายการที่จัดงานแล้ว" text={arrangedSearch ? "ไม่พบรายการตามคำค้นหา" : "เมื่อยิง KIT Tag จัดงาน รายการจะแสดงที่นี่"} />}
