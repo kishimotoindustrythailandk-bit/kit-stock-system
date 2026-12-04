@@ -191,7 +191,7 @@ test("searches created Tags and locks original printing after split labels are i
   assert.doesNotMatch(originalPrint, /tag\.status/);
   assert.match(originalPrint, /STOCK RECEIVING TAG/);
   assert.match(originalPrint, /fmt\(tag\.qty\)/);
-  assert.match(appSource, /<ArrangeBatchPanel active=\{activeArrangeBatch\}/);
+  assert.match(appSource, /<ArrangeBatchPanel scope=\{\{ deliveryDate: effectiveArrangeDueDate, deliveryTime: arrangeDueTime, fact: arrangeDueFact \}\}/);
   assert.match(await source("../app/arrange-batch-panel.tsx"), /จบการแบ่งและพิมพ์ Tag/);
 });
 

@@ -6,7 +6,6 @@ import { getRuntimeEnv } from "../../../runtime/env";
 import { writeAuditLog } from "../../audit-log";
 import { safeErrorMessage } from "../../api-error";
 import { arrangementWarningEvent } from "../../arrangement-warning";
-import { validArrangeBatchId } from "../../arrange-batch-tag";
 
 function clean(value: unknown, max = 160) {
   return String(value ?? "").trim().slice(0, max);
@@ -1406,7 +1405,7 @@ export async function POST(request: Request) {
         const tagId = parseInternalTag(clean(body.rawPayload, 1000));
         const requestedQty = Number(body.qty || 0);
         let batchId = typeof body.arrangeBatchId === "string" ? body.arrangeBatchId : "";
-        if (batchId && !validArrangeBatchId(batchId)) return await stageWarning("รหัสชุดแบ่งงานไม่ถูกต้อง", 400);
+        if (batchId && !/^BATCH-[A-F0-9]{32}$/.test(batchId)) return await stageWarning("รหัสชุดแบ่งงานไม่ถูกต้อง", 400);
         const hasLegacyDueId = Number.isInteger(requestedDueLineId) && requestedDueLineId > 0;
         if ((!hasLegacyDueId && !/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate)) || !Number.isInteger(requestedQty) || requestedQty < 0) {
           return await stageWarning("กรุณาเลือกวันที่ Due และระบุจำนวนให้ถูกต้อง", 400);
