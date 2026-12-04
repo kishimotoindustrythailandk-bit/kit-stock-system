@@ -45,7 +45,7 @@ function prepareBatchIssue(db: D1Database, id: string, picks: BatchPick[], sourc
   const first = picks[0];
   const snapshot = { tag: source, pick: null, availableQty: source.availableQty, waitingQty: 0,
     latestPickId: source.latestPickId, canPrintRemaining: true, loadedAt: issuedAt };
-  const labels = picks.flatMap((pick) => createSplitLabels({ ...snapshot, pick, waitingQty: pick.pickedQty }, ["delivery"])
+  const labels: SplitTagLabel[] = picks.flatMap((pick) => createSplitLabels({ ...snapshot, pick, waitingQty: pick.pickedQty }, ["delivery"])
     .map((label) => ({ ...label, seq: pick.seq })));
   if (source.availableQty > 0) labels.push(...createSplitLabels(snapshot, ["remaining"]));
   const statement = db.prepare(`INSERT OR IGNORE INTO arrange_tag_batches (id,stock_tag_id,last_pick_id,owner_code,labels_json,issued_at)
