@@ -77,6 +77,7 @@ export type Rpp04SplitTag = {
   dueTime: string;
   fact: string;
   doNo: string;
+  seq?: number;
   labelId: string;
   issuedAt: string;
   qrDataUrl: string;
@@ -381,7 +382,7 @@ async function renderSplitTag(tag: Rpp04SplitTag) {
   label(context, "ลูกค้า / LOCATION", `${tag.customer} / ${tag.location}`, 550, 302, 220, 17);
   if (tag.kind === "delivery") {
     label(context, "วันที่ส่ง / รอบ / FAC", `${tag.dueDate} ${tag.dueTime} / ${tag.fact}`, 20, 352, 500, 18);
-    label(context, "DO / PICK", `${tag.doNo || "—"} / ${tag.pickId || "—"}`, 550, 352, 220, 17);
+    label(context, tag.seq === undefined ? "DO / PICK" : "DO / SEQ", `${tag.doNo || "—"} / ${tag.seq ?? tag.pickId ?? "—"}`, 550, 352, 220, 17);
   }
 
   context.font = "900 15px Arial, sans-serif";
