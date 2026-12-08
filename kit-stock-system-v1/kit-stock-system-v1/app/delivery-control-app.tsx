@@ -107,6 +107,15 @@ type TagPreview = {
 };
 
 type ImportRow = Omit<DueLine, "id" | "importId" | "status" | "scannedQty" | "arrangedQty" | "tagCount"> & { sourceKey: string };
+type DueImportPreview = {
+  mappings: Array<{ row: number; from: string; to: string }>;
+  issues: Array<{ row: number; materialCode: string; message: string }>;
+};
+
+function dueImportRowLocation(rows: ImportRow[], row: number) {
+  const location = rows[row - 1]?.sourceKey.match(/\|SHEET:(.+)\|ROW:(\d+)$/);
+  return location ? `ชีต ${location[1]} แถว ${location[2]}` : `รายการที่ ${row}`;
+}
 type DuePayload = { dues: DueLine[]; imports: DueImport[]; scans: DueScan[]; receipts: DueReceipt[]; error?: string };
 type SystemUser = { id: number; employeeCode: string; displayName: string; email: string; role: string; active: boolean; permissions: AppPermission[]; createdAt?: string };
 type PartImageMapping = { materialCode: string; originalName: string; contentType: string; updatedByName: string; updatedAt: string; materialDescription?: string };
@@ -782,6 +791,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
   }, []);
   const [file, setFile] = useState<File | null>(null);
   const [previewRows, setPreviewRows] = useState<ImportRow[]>([]);
+  const [dueImportPreview, setDueImportPreview] = useState<DueImportPreview | null>(null);
   const [parsing, setParsing] = useState(false);
   const [importing, setImporting] = useState(false);
   const [forecast, setForecast] = useState<ForecastPayload>({ activeImport: null, imports: [], coverage: [], summary: null });
@@ -1663,6 +1673,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     const selected = event.target.files?.[0] ?? null;
     setFile(selected);
     setPreviewRows([]);
+    setDueImportPreview(null);
     setNotice(null);
     if (!selected) return;
     setParsing(true);
@@ -1784,10 +1795,22 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       const selectedSheets = mcpSheets.length ? mcpSheets : timeSheets;
       const rows = selectedSheets.flatMap((candidate) => candidate.rows);
       if (!rows.length) throw new Error("ไม่พบรายการ Due ในชีตรหัสตัวเลข เช่น 02, 09 หรือ 09.00 F3 กรุณาตรวจสอบชื่อชีตและข้อมูลวันที่ส่งงาน");
+      const response = await fetch("/api/due-import", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mode: "preview", importToken: `${selected.name}|${selected.size}|${selected.lastModified}`, fileName: selected.name, rows }),
+      });
+      const result = await response.json() as DueImportPreview & { error?: string };
+      if (!response.ok || !Array.isArray(result.mappings) || !Array.isArray(result.issues)) {
+        throw new Error(result.error || "ตรวจสอบรหัส Part และรายการ Due ไม่สำเร็จ");
+      }
       setPreviewRows(rows);
-      setNotice({ type: "success", text: `อ่านจากชีต ${selectedSheets.map((item) => item.sheetName.trim()).join(", ")} สำเร็จ ${fmt(rows.length)} รายการ รวม ${fmt(rows.reduce((sum, row) => sum + row.reqQty, 0))} ชิ้น` });
+      setDueImportPreview(result);
+      setNotice(result.issues.length
+        ? { type: "error", text: `พบ ${fmt(result.issues.length)} รายการต้องตรวจสอบด้านล่าง ยังไม่ได้บันทึกไฟล์` }
+        : { type: "success", text: `อ่านจากชีต ${selectedSheets.map((item) => item.sheetName.trim()).join(", ")} สำเร็จ ${fmt(rows.length)} รายการ รวม ${fmt(rows.reduce((sum, row) => sum + row.reqQty, 0))} ชิ้น` });
     } catch (caught) {
       setFile(null);
+      if (fileInput.current) fileInput.current.value = "";
       setNotice({ type: "error", text: caught instanceof Error ? caught.message : "อ่านไฟล์ Excel ไม่สำเร็จ" });
     } finally {
       setParsing(false);
@@ -1795,26 +1818,32 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
   }
 
   async function importExcel() {
-    if (!file || !previewRows.length) return;
+    if (!file || !previewRows.length || !dueImportPreview || dueImportPreview.issues.length) return;
     setImporting(true);
     setNotice(null);
     try {
       const response = await fetch("/api/due-import", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ importToken: `${file.name}|${file.size}|${file.lastModified}`, fileName: file.name, rows: previewRows }),
+        body: JSON.stringify({ mode: "commit", importToken: `${file.name}|${file.size}|${file.lastModified}`, fileName: file.name, rows: previewRows, expectedMappings: dueImportPreview.mappings }),
       });
-      const result = await response.json() as { error?: string; rowCount?: number; totalQty?: number };
-      if (!response.ok) throw new Error(result.error || "นำเข้าไฟล์ไม่สำเร็จ");
+      const result = await response.json() as Partial<DueImportPreview> & { error?: string; rowCount?: number; totalQty?: number; mappedCount?: number };
+      if (!response.ok) {
+        if (result.issues?.length) setDueImportPreview({ mappings: result.mappings || [], issues: result.issues });
+        else if (response.status === 409) setDueImportPreview(null);
+        if (fileInput.current) fileInput.current.value = "";
+        throw new Error(result.error || "นำเข้าไฟล์ไม่สำเร็จ");
+      }
       setFile(null);
       setPreviewRows([]);
+      setDueImportPreview(null);
       setFilterDate("");
       setFilterFact("ALL");
       setFilterTime("ALL");
       setQuery("");
       setPlanPage(1);
       if (fileInput.current) fileInput.current.value = "";
-      setNotice({ type: "success", text: `นำเข้า Due สำเร็จ ${fmt(result.rowCount || 0)} รายการ รวม ${fmt(result.totalQty || 0)} ชิ้น · แสดงรายการทั้งหมดแล้ว` });
+      setNotice({ type: "success", text: `นำเข้า Due สำเร็จ ${fmt(result.rowCount || 0)} รายการ รวม ${fmt(result.totalQty || 0)} ชิ้น${result.mappedCount ? ` · จับคู่รหัสลูกค้า ${fmt(result.mappedCount)} รายการ` : ""}` });
       await loadDue();
     } catch (caught) {
       setNotice({ type: "error", text: caught instanceof Error ? caught.message : "นำเข้าไฟล์ไม่สำเร็จ" });
@@ -4166,7 +4195,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     };
 
     return <div className="plan-home">
-      <input ref={fileInput} type="file" accept=".xlsx,.xls" hidden onChange={parseExcel} />
+      <input ref={fileInput} type="file" accept=".xlsx,.xls" hidden disabled={parsing || importing} onChange={parseExcel} />
       {allowedPages.has("overdue") && <div className="overdue-work-launch"><button className="button primary" type="button" onClick={openOverdueWindow}>↗ เปิดหน้าต่างงานติดลบ / ค้างส่ง · {fmt(overdueDues.length)} รายการ</button><small>รวมทุก Part ทุกรอบ ทุก FAC</small></div>}
       {overdueDues.length > 0 && <div className="overdue-alert-group">
         <button className="overdue-alert plan-overdue-alert" onClick={showOverduePlan}>
@@ -4192,7 +4221,17 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
           <button className="button primary" onClick={() => setPlanPage(1)}>⌕ ค้นหา</button>
           <button className="button secondary" onClick={resetPlanFilters}>↻ ล้างค่า</button>
         </div>
-        {canEditPage("plan") && (file || parsing) && <div className="import-preview plan-import-preview"><div><span>XL</span><p><b>{file?.name}</b><small>{parsing ? "กำลังอ่านไฟล์…" : `${fmt(previewRows.length)} รายการ · ${fmt(previewRows.reduce((sum, row) => sum + row.reqQty, 0))} ชิ้น`}</small></p></div><button className="button primary" disabled={!previewRows.length || importing} onClick={importExcel}>{importing ? "กำลังนำเข้า…" : "ยืนยันนำเข้า"}</button></div>}
+        {canEditPage("plan") && (file || parsing) && <>
+          <div className="import-preview plan-import-preview"><div><span>XL</span><p><b>{file?.name}</b><small>{parsing ? "กำลังอ่านไฟล์และตรวจรายการ Due…" : `${fmt(previewRows.length)} รายการ · ${fmt(previewRows.reduce((sum, row) => sum + row.reqQty, 0))} ชิ้น`}</small></p></div><button className="button primary" disabled={parsing || importing || !dueImportPreview || !!dueImportPreview.issues.length} onClick={importExcel}>{importing ? "กำลังนำเข้า…" : "ยืนยันนำเข้า"}</button></div>
+          {!!dueImportPreview?.mappings.length && <details className="due-import-review" open>
+            <summary>รหัสในไฟล์ → Part No. เดิมใน KIT ({fmt(dueImportPreview.mappings.length)} รายการ)</summary>
+            <ul>{dueImportPreview.mappings.map(({ row, from, to }) => <li key={row}>{dueImportRowLocation(previewRows, row)}: <b>{from}</b> → <b>{to}</b></li>)}</ul>
+          </details>}
+          {!!dueImportPreview?.issues.length && <details className="due-import-review due-import-issues" open>
+            <summary>รายการที่ต้องตรวจสอบ ({fmt(dueImportPreview.issues.length)}) · ยังไม่ได้บันทึกไฟล์</summary>
+            <ul>{dueImportPreview.issues.map(({ row, materialCode, message }) => <li key={row}>{dueImportRowLocation(previewRows, row)}: <b>{materialCode}</b> — {message}</li>)}</ul>
+          </details>}
+        </>}
       </Card>
 
       <Card className="plan-list-card" title={<span className="plan-list-title">▦ รายการแผนส่งงาน <em>{fmt(filtered.length)} รายการ</em></span>} action={<span className="plan-last-import">{latestImport ? `อัปโหลดล่าสุด: ${formatDateTime(latestImport.createdAt)} โดย ${latestImport.importedByName}` : "ยังไม่มีประวัตินำเข้า"}</span>}>

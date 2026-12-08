@@ -57,6 +57,7 @@ test("dispatch API requires a valid scoped Master, rejects wrong Part, and allow
       "drizzle-orm": {}, "next/headers": { cookies: async () => ({ get: () => ({ value: session }) }) },
       "../../cloudflare-auth": { getCurrentUser: async () => ({ id: 1 }), hasPermission: () => true, SESSION_COOKIE: "kit_session" },
       "../../dispatch-master-qr": qr, "../../../db": { getDb: () => ({}) }, "../../../db/schema": {},
+      "../../customer-part-code": loadModule("../app/customer-part-code.ts"),
       "../../arrange-batch-tag": loadModule("../app/arrange-batch-tag.ts"),
       "../../../runtime/env": { getRuntimeEnv: () => ({ DB: binding }) }, "../../audit-log": {},
     });
@@ -165,6 +166,7 @@ test("customer code transition preserves the KIT part and enforces scope, quanti
       "drizzle-orm": orm, "next/headers": { cookies: async () => ({ get: () => ({ value: "test" }) }) },
       "../../cloudflare-auth": { getCurrentUser: async () => ({ displayName: "Tester", employeeCode: "T", email: "" }), hasPermission: () => true },
       "../../dispatch-master-qr": qr, "../../../db": { getDb: () => drizzleDb },
+      "../../customer-part-code": loadModule("../app/customer-part-code.ts"),
       "../../../db/schema": loadModule("../db/schema.ts", { "drizzle-orm": orm, "drizzle-orm/sqlite-core": sqliteCore }),
       "../../arrange-batch-tag": loadModule("../app/arrange-batch-tag.ts"),
       "../../../runtime/env": { getRuntimeEnv: () => ({ DB: binding }) },
