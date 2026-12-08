@@ -39,6 +39,34 @@ function parseCustomerTag(raw: string) {
   return parsed;
 }
 
+// Compare only the known transition codes. Do not use substring matching:
+// the 11-character base must account for the entire code before the suffix.
+function customerPartBase(code: string) {
+  return /^([A-Z0-9]{11})(?:-F|-1)?$/.exec(code)?.[1];
+}
+
+async function bindCustomerTagToMaster(db: D1Database, tag: ReturnType<typeof parseCustomerTag>, masterCode: string) {
+  if (tag.materialCode === masterCode) return { ok: true, tag } as const;
+  const mismatch = { ok: false, message: `Tag ลูกค้าไม่ตรงกับ Master Sample ${masterCode}` } as const;
+  const base = customerPartBase(masterCode);
+  if (!base || base !== customerPartBase(tag.materialCode)) return mismatch;
+
+  // The customer QR does not carry a verified customer identity. Never alias
+  // across existing Part records, including inactive records with historical tags.
+  const { results } = await db.prepare(`
+    SELECT material_code AS materialCode, customer, active FROM stock_parts
+    WHERE material_code IN (?1, ?2, ?3)
+  `).bind(base, `${base}-F`, `${base}-1`).all<{ materialCode: string; customer: string | null; active: number }>();
+  if (results.length !== 1) {
+    return { ok: false, message: `รหัสหลัก ${base} จับคู่ Part ไม่ได้แบบเดียว กรุณาให้ผู้ดูแลตรวจทะเบียน Part` } as const;
+  }
+  const [part] = results;
+  if (part.materialCode !== masterCode || !part.active || !part.customer?.trim()) return mismatch;
+  return { ok: true, tag: { ...tag, materialCode: masterCode, customerMaterialCode: tag.materialCode } } as const;
+}
+
+type CustomerTag = ReturnType<typeof parseCustomerTag> & { customerMaterialCode?: string };
+
 function parseInternalTag(raw: string) {
   const value = raw.trim();
   const fields = value.split("|");
@@ -228,8 +256,9 @@ async function verifyKitTag(rawPayload: string, scope: DispatchScope, masterMate
   return Response.json({ action: "dispatch_kit_verify", verdict: "ready", message: "พบ KIT Tag ที่จัดงานแล้ว กรุณาสแกน Tag ลูกค้า", kit: rows.results[0] });
 }
 
-async function resolveCustomerDue(tag: ReturnType<typeof parseCustomerTag>, scope?: DispatchScope | null) {
+async function resolveCustomerDue(tag: CustomerTag, scope?: DispatchScope | null) {
   const db = getDb();
+  if (tag.customerMaterialCode && !scope) return { matches: [], matchMode: "none" };
   const exact = await db.select().from(deliveryDueLines).where(and(
     eq(deliveryDueLines.doNo, tag.doNo),
     eq(deliveryDueLines.materialCode, tag.materialCode),
@@ -237,8 +266,13 @@ async function resolveCustomerDue(tag: ReturnType<typeof parseCustomerTag>, scop
     eq(deliveryDueLines.deliveryDate, tag.deliveryDate),
     eq(deliveryDueLines.line, tag.line),
     eq(deliveryDueLines.shop, tag.shop),
+    tag.customerMaterialCode && scope ? eq(deliveryDueLines.deliveryTime, scope.deliveryTime) : undefined,
+    tag.customerMaterialCode && scope ? eq(deliveryDueLines.fact, scope.fact) : undefined,
   )).limit(20);
   const scopedExact = exact.filter((row) => inDispatchScope(row, scope));
+  // An alias can only match one exact Due in the selected round. Do not
+  // apply the legacy fallbacks for incomplete or historically misdated plans.
+  if (tag.customerMaterialCode) return { matches: scopedExact, matchMode: "exact" };
   if (scopedExact.length === 1) return { matches: scopedExact, matchMode: "exact" };
 
   // ไฟล์ Due และ QR ลูกค้าบางรุ่นเขียน DO / Line / Shop ต่างรูปแบบกัน
@@ -324,15 +358,17 @@ async function verifyCustomerTag(rawPayload: string, scope?: DispatchScope | nul
   if (!DB) throw new Error("ไม่พบการเชื่อมต่อ D1");
   const db = getDb();
 
-  let tag: ReturnType<typeof parseCustomerTag>;
+  let tag: CustomerTag;
   try {
     tag = parseCustomerTag(rawPayload);
   } catch (error) {
     return Response.json({ action: "verify", verdict: "bad_tag", message: error instanceof Error ? error.message : "อ่าน Tag ไม่ได้" });
   }
 
-  if (masterMaterialCode && tag.materialCode !== masterMaterialCode) {
-    return Response.json({ action: "verify", verdict: "bad_tag", tag, message: `Tag ลูกค้าไม่ตรงกับ Master Sample ${masterMaterialCode}` });
+  if (masterMaterialCode) {
+    const matched = await bindCustomerTagToMaster(DB, tag, masterMaterialCode);
+    if (!matched.ok) return Response.json({ action: "verify", verdict: "bad_tag", tag, message: matched.message });
+    tag = matched.tag;
   }
   const part = await DB.prepare("SELECT part_name AS partName, customer FROM stock_parts WHERE material_code = ?1 LIMIT 1")
     .bind(tag.materialCode).first<{ partName: string; customer: string }>();
@@ -555,10 +591,9 @@ export async function POST(request: Request) {
     }
     if (payload.mode === "dispatch_verify") return await verifyCustomerTag(payload.rawPayload ?? "", dispatchScope, selectedKits, master.materialCode);
     if (!hasPermission(user, "dispatch-edit")) return Response.json({ error: "บัญชีนี้ดูข้อมูลได้ แต่ไม่มีสิทธิ์ขายออกและตัดยอด" }, { status: 403 });
-    const tag = parseCustomerTag(payload.rawPayload ?? "");
-    if (tag.materialCode !== master.materialCode) {
-      return Response.json({ error: `Tag ลูกค้าไม่ตรงกับ Master Sample ${master.materialCode}` }, { status: 409 });
-    }
+    const matched = await bindCustomerTagToMaster(dispatchDb, parseCustomerTag(payload.rawPayload ?? ""), master.materialCode);
+    if (!matched.ok) return Response.json({ error: matched.message }, { status: 409 });
+    const tag: CustomerTag = matched.tag;
     const db = getDb();
     const duplicate = await db.select({ id: deliveryTagScans.id }).from(deliveryTagScans)
       .where(eq(deliveryTagScans.tagId, tag.tagId)).limit(1);
@@ -705,7 +740,7 @@ export async function POST(request: Request) {
       module: "dispatch", moduleLabel: "ตรวจและขายออก", action: "dispatch_stock", actionLabel: "ตรวจและขายออก",
       entityType: "customer_tag", entityId: tag.tagId,
       summary: `ขายออก Tag ${tag.tagId} · ${tag.materialCode} จำนวน ${tag.qty} ${tag.unit}`,
-      details: { customerTagId: tag.tagId, materialCode: tag.materialCode, qty: tag.qty, unit: tag.unit, dueLineId: due.id, deliveryDate: due.deliveryDate, selectedScope: dispatchScope, stockTags: consumed.map((item) => ({ tagId: item.stockTagCode, qty: item.qty })) },
+      details: { customerTagId: tag.tagId, materialCode: tag.materialCode, ...(tag.customerMaterialCode ? { customerMaterialCode: tag.customerMaterialCode } : {}), qty: tag.qty, unit: tag.unit, dueLineId: due.id, deliveryDate: due.deliveryDate, selectedScope: dispatchScope, stockTags: consumed.map((item) => ({ tagId: item.stockTagCode, qty: item.qty })) },
     }, request);
     return Response.json({
       action: "dispatched", tag,
