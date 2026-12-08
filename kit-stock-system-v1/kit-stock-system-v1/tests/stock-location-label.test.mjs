@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import QRCode from "qrcode";
 import { groupStockLocationParts, renderStockLocationLabels, stockLocationQrPayload } from "../app/stock-location-label.ts";
 
@@ -48,5 +49,29 @@ test("continues a crowded shelf on numbered labels without dropping a Part or ch
   assert.deepEqual(pages.map(([page]) => [...page.matchAll(/src="same-qr"/g)].length), [10, 1]);
   assert.match(html, /1\/11/);
   assert.match(html, /11\/11/);
-  assert.deepEqual([...html.matchAll(/<li><b>(P-\d+)<\/b>/g)].map((match) => match[1]), parts.map((p) => p.materialCode));
+  assert.deepEqual([...html.matchAll(/<li><span class="part-line"><b>(P-\d+)<\/b>/g)].map((match) => match[1]), parts.map((p) => p.materialCode));
+});
+
+test("fits each Part No. and Part Name together, without clipping or shrinking other rows", () => {
+  const partName = "Long & complete part name ".repeat(5).trim();
+  const html = renderStockLocationLabels([{ code: "A-01", qr: "qr", parts: [{ materialCode: "P-123", partName }] }]);
+  assert.match(html, /\.part-line\{[^}]*white-space:nowrap/);
+  assert.ok(html.includes(`<span class="part-line"><b>P-123</b> — ${partName.replaceAll("&", "&amp;")}</span>`));
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const listeners = {};
+  const row = (width, minWidth = 0) => ({
+    parentElement: { clientWidth: 100 }, style: {},
+    getBoundingClientRect() { return { width: Math.max(minWidth, width * (parseFloat(this.style.fontSize) || 10) / 10) }; },
+  });
+  const short = row(80), long = row(200), minFont = row(250, 125);
+  runInNewContext(script, {
+    window: { addEventListener: (name, cb) => { listeners[name] = cb; } },
+    document: { querySelectorAll: () => [short, long, minFont], getElementById: () => ({ addEventListener() {} }) },
+    getComputedStyle: () => ({ fontSize: "10px" }),
+  });
+  listeners.beforeprint();
+  assert.equal(short.style.fontSize, "");
+  assert.equal(long.style.fontSize, "4.9px");
+  assert.ok(typeof minFont.style.transform === "string" && minFont.style.transform.startsWith("scaleX("));
+  assert.ok(minFont.getBoundingClientRect().width * Number(minFont.style.transform.slice(7, -1)) <= 100);
 });

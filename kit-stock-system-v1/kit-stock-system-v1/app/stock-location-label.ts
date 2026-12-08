@@ -22,23 +22,10 @@ export function groupStockLocationParts(parts: ReadonlyArray<ShelfPart & { locat
   }));
 }
 
-const partLength = (part: ShelfPart) => Array.from(part.materialCode + " — " + part.partName).length;
-
 function splitShelfParts(parts: ShelfPart[]) {
-  const chunks: ShelfPart[][] = [[]];
-  let lineBudgetUsed = 0;
-  for (const part of parts) {
-    const lines = Math.ceil(partLength(part) / 21);
-    let chunk = chunks[chunks.length - 1];
-    if (chunk.length && (chunk.length >= 5 || lineBudgetUsed + lines > 12)) {
-      chunk = [];
-      chunks.push(chunk);
-      lineBudgetUsed = 0;
-    }
-    chunk.push(part);
-    lineBudgetUsed += lines;
-  }
-  return chunks;
+  return Array.from({ length: Math.max(1, Math.ceil(parts.length / 5)) }, (_, page) =>
+    parts.slice(page * 5, page * 5 + 5),
+  );
 }
 
 export function renderStockLocationLabels(labels: ReadonlyArray<ShelfLabel>) {
@@ -48,7 +35,7 @@ export function renderStockLocationLabels(labels: ReadonlyArray<ShelfLabel>) {
       ? `<section class="label with-parts"><div class="shelf"><small>KIT STOCK LOCATION</small>
         <img src="${escape(qr)}" alt="QR ${escape(code)}"><h1>${escape(code)}</h1></div>
         <div class="info"><small>Part No. / Part Name${chunks.length > 1 ? ` · ${index + 1}/${chunks.length}` : ""}</small>
-        <ul>${chunk.map((part) => `<li${partLength(part) > 230 ? ' class="long-part"' : ''}><b>${escape(part.materialCode)}</b> — ${escape(part.partName || "—")}</li>`).join("")}</ul></div></section>`
+        <ul>${chunk.map((part) => `<li><span class="part-line"><b>${escape(part.materialCode)}</b> — ${escape(part.partName || "—")}</span></li>`).join("")}</ul></div></section>`
       : `<section class="label"><img src="${escape(qr)}" alt="QR ${escape(code)}"><div class="info">
         <small>KIT STOCK LOCATION</small><h1>${escape(code)}</h1><p>สแกนชั้นก่อนรับเข้า Stock</p>
       </div></section>`);
@@ -72,10 +59,33 @@ export function renderStockLocationLabels(labels: ReadonlyArray<ShelfLabel>) {
     .shelf{text-align:center;min-width:0;overflow-wrap:anywhere}.shelf h1{font-size:4mm;margin:0}.shelf small{font-size:2.3mm}
     .with-parts .info{align-self:start}.with-parts ul{list-style:none;padding:0;margin:1mm 0 0}
     .with-parts li{font-size:2.4mm;line-height:1.18;padding:0.55mm 0;border-top:1px solid #d5e1f1}
-    .with-parts .long-part{font-size:1.85mm}
+    .part-line{display:inline-block;white-space:nowrap;overflow-wrap:normal;transform-origin:left center}
     @media print{.toolbar{display:none}.sheet{break-after:page;page-break-after:always}
       .sheet:last-child{break-after:auto;page-break-after:auto}}
-  </style></head><body><div class="toolbar"><button type="button" onclick="window.print()">พิมพ์ QR ชั้นวาง</button>
+  </style></head><body><div class="toolbar"><button type="button" id="print-shelf-labels">พิมพ์ QR ชั้นวาง</button>
   <span> · A4 แนวตั้ง · 10 ช่องต่อหน้า · สเกล 100%</span></div>${sheets}
-  <script>window.addEventListener("load",()=>setTimeout(()=>window.print(),300))</script></body></html>`;
+  <script>
+    function fitPartLines(){
+      document.querySelectorAll(".part-line").forEach(line=>{
+        line.style.fontSize="";
+        line.style.transform="";
+        const available=line.parentElement.clientWidth;
+        const width=line.getBoundingClientRect().width;
+        if(available>0 && width>available){
+          const font=parseFloat(getComputedStyle(line).fontSize);
+          line.style.fontSize=(font*available/width*.98)+"px";
+          const fittedWidth=line.getBoundingClientRect().width;
+          if(fittedWidth>available) line.style.transform="scaleX("+(available/fittedWidth*.98)+")";
+        }
+      });
+    }
+    async function printShelves(){
+      if(document.fonts) await document.fonts.ready;
+      fitPartLines();
+      window.print();
+    }
+    document.getElementById("print-shelf-labels").addEventListener("click",printShelves);
+    window.addEventListener("beforeprint",fitPartLines);
+    window.addEventListener("load",()=>setTimeout(printShelves,300));
+  </script></body></html>`;
 }
