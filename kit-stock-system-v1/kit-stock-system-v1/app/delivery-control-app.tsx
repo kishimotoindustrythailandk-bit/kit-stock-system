@@ -1,5 +1,7 @@
 "use client";
 
+import PartExcelUpdatePanel from "./part-excel-update-panel";
+
 /* eslint-disable @next/next/no-img-element */
 
 import { ChangeEvent, FormEvent, MouseEvent as ReactMouseEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -2432,7 +2434,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     }
   }
 
-  async function parsePartExcel(selected: File): Promise<PartImportItem[]> {
+  async function parsePartExcel(selected: File, strictUpdate = false): Promise<PartImportItem[]> {
     if (!/\.xlsx?$/i.test(selected.name)) throw new Error("กรุณาเลือกไฟล์ Excel .xlsx หรือ .xls");
     const xlsx = await import("xlsx");
     const workbook = xlsx.read(await selected.arrayBuffer(), { type: "array", cellDates: true });
@@ -2466,14 +2468,25 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     };
     if (indexes.standardQty < 0) throw new Error("ไม่พบคอลัมน์ Max Qty per Box / จำนวนสูงสุดต่อกล่อง");
     const byCode = new Map<string, PartImportItem>();
-    for (const row of grid.slice(headerIndex + 1)) {
+    for (const [index, row] of grid.slice(headerIndex + 1).entries()) {
       const part = {
         materialCode: text(row[indexes.materialCode]).toUpperCase(),
         partName: text(row[indexes.partName]),
         customer: indexes.customer >= 0 ? text(row[indexes.customer]) : "",
         location: indexes.location >= 0 ? text(row[indexes.location]).toUpperCase() : "",
-        standardQty: number(row[indexes.standardQty]),
+        standardQty: strictUpdate
+          ? (/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(text(row[indexes.standardQty]))
+            ? Number(text(row[indexes.standardQty]).replace(/,/g, "")) : NaN)
+          : number(row[indexes.standardQty]),
       };
+      if (strictUpdate) {
+        if (!row.some((value) => text(value))) continue;
+        const rowNumber = headerIndex + index + 2;
+        if (!part.materialCode || !part.partName || !Number.isSafeInteger(part.standardQty) || part.standardQty <= 0) {
+          throw new Error(`แถว ${rowNumber}: กรุณาระบุ Part No., ชื่อชิ้นงาน และจำนวนต่อกล่องเป็นจำนวนเต็มมากกว่า 0`);
+        }
+        if (byCode.has(part.materialCode)) throw new Error(`แถว ${rowNumber}: Part No. ${part.materialCode} ซ้ำในไฟล์`);
+      }
       if (part.materialCode && part.partName && part.standardQty > 0) byCode.set(part.materialCode, part);
     }
     const parts = [...byCode.values()];
@@ -3704,6 +3717,10 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
             <button type="button" className="button primary" disabled={partBundleRunning} onClick={() => void importPartBundle()}>{partBundleRunning ? `กำลังบันทึก ${fmt(partBundleProgress.done)}/${fmt(partBundleProgress.total)}…` : `✓ ยืนยันนำเข้า ${fmt(partBundlePreview.rows.length)} Part พร้อม ${fmt(bundleMasterMatched + bundleActualMatched)} รูป`}</button>
           </div>
         </div>}
+      </Card>}
+
+      {canEditPage("parts") && <Card className="part-bundle-card" title="อัปเดต Part เดิมจาก Excel">
+        <PartExcelUpdatePanel parse={(file) => parsePartExcel(file, true)} onUpdated={loadStock} />
       </Card>}
 
       {canEditPage("parts") && <Card className="part-editor-card" title={stockPartForm.materialCode ? "แก้ไข Part" : "เพิ่ม Part ใหม่"} action={<button className="button primary" form="part-editor-form" disabled={stockSaving}>▣ {stockSaving ? "กำลังบันทึก…" : "บันทึก Part"}</button>}>
