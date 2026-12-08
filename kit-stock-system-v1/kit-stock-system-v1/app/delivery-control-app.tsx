@@ -1,6 +1,7 @@
 "use client";
 
 import PartExcelUpdatePanel from "./part-excel-update-panel";
+import { renderStockLocationLabels, stockLocationQrPayload } from "./stock-location-label";
 
 /* eslint-disable @next/next/no-img-element */
 
@@ -2875,13 +2876,16 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     if (!locations.length) return setNotice({ type: "error", text: "ยังไม่มีรหัส Location ในทะเบียน Part" });
     const popup = window.open("", "_blank", "width=1000,height=900");
     if (!popup) return setNotice({ type: "error", text: "เบราว์เซอร์บล็อกหน้าพิมพ์ กรุณาอนุญาต Pop-up" });
-    popup.document.write("<!doctype html><html><head><meta charset='utf-8'><title>กำลังสร้าง QR ชั้นจัดเก็บ</title></head><body>กำลังสร้าง QR ชั้นจัดเก็บ…</body></html>");
+    popup.opener = null;
+    popup.document.body.textContent = "กำลังสร้าง QR ชั้นจัดเก็บ…";
     try {
       const qrcode = await import("qrcode");
-      const labels = await Promise.all(locations.map(async (code) => ({ code, qr: await qrcode.toDataURL(`KITLOC|${code}`, { width: 560, margin: 1, errorCorrectionLevel: "M" }) })));
-      const safe = (value: string) => value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[char] || char);
+      const labels = await Promise.all(locations.map(async (code) => ({
+        code, qr: await qrcode.toDataURL(stockLocationQrPayload(code), { width: 440, margin: 4, errorCorrectionLevel: "M" }),
+      })));
+      if (popup.closed) return;
       popup.document.open();
-      popup.document.write(`<!doctype html><html lang="th"><head><meta charset="utf-8"><title>QR ชั้นจัดเก็บ KIT</title><style>@page{size:A4;margin:8mm}*{box-sizing:border-box}body{margin:0;font-family:Arial,"Noto Sans Thai",sans-serif;color:#102b59}.grid{display:grid;grid-template-columns:1fr 1fr;gap:8mm}.label{height:132mm;border:3px solid #185ed1;border-radius:18px;padding:10mm;display:grid;place-items:center;text-align:center;break-inside:avoid;page-break-inside:avoid}.label:nth-child(4n+1){page-break-before:auto}.label img{width:72mm;height:72mm}.label small{font-size:14px;font-weight:800;color:#5b7191}.label h1{margin:2mm 0;font-size:34px}.label p{margin:0;font-size:14px}.payload{font-family:monospace;font-size:11px;color:#718096}@media print{.grid{gap:8mm}}</style></head><body><main class="grid">${labels.map((item) => `<section class="label"><small>KIT STOCK LOCATION</small><img src="${item.qr}" alt="QR ${safe(item.code)}"><h1>${safe(item.code)}</h1><p>สแกนชั้นก่อนรับเข้า Stock</p><span class="payload">KITLOC|${safe(item.code)}</span></section>`).join("")}</main><script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script></body></html>`);
+      popup.document.write(renderStockLocationLabels(labels));
       popup.document.close();
     } catch (caught) {
       popup.close();

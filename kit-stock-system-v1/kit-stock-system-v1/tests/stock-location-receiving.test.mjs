@@ -45,5 +45,5 @@ test("each scan previews and receives only that exact KIT tag", () => {
 test("can print QR labels only from existing Part master locations", () => {
   assert.match(app, /async function printStockLocationQrs\(\)/);
   assert.match(app, /stock\.parts\.filter\(\(part\) => part\.active\).*part\.location\.trim\(\)\.toUpperCase\(\).*filter\(Boolean\)/);
-  assert.match(app, /qrcode\.toDataURL\(`KITLOC\|\$\{code\}`/);
+  assert.match(app, /qrcode\.toDataURL\(stockLocationQrPayload\(code\)/);
 });
