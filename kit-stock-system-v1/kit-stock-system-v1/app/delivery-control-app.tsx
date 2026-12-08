@@ -1,7 +1,7 @@
 "use client";
 
 import PartExcelUpdatePanel from "./part-excel-update-panel";
-import { renderStockLocationLabels, stockLocationQrPayload } from "./stock-location-label";
+import { groupStockLocationParts, renderStockLocationLabels, stockLocationQrPayload } from "./stock-location-label";
 
 /* eslint-disable @next/next/no-img-element */
 
@@ -2872,7 +2872,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
   }
 
   async function printStockLocationQrs() {
-    const locations = [...new Set(stock.parts.filter((part) => part.active).map((part) => part.location.trim().toUpperCase()).filter(Boolean))].sort();
+    const locations = groupStockLocationParts(stock.parts);
     if (!locations.length) return setNotice({ type: "error", text: "ยังไม่มีรหัส Location ในทะเบียน Part" });
     const popup = window.open("", "_blank", "width=1000,height=900");
     if (!popup) return setNotice({ type: "error", text: "เบราว์เซอร์บล็อกหน้าพิมพ์ กรุณาอนุญาต Pop-up" });
@@ -2880,8 +2880,8 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     popup.document.body.textContent = "กำลังสร้าง QR ชั้นจัดเก็บ…";
     try {
       const qrcode = await import("qrcode");
-      const labels = await Promise.all(locations.map(async (code) => ({
-        code, qr: await qrcode.toDataURL(stockLocationQrPayload(code), { width: 440, margin: 4, errorCorrectionLevel: "M" }),
+      const labels = await Promise.all(locations.map(async (location) => ({
+        ...location, qr: await qrcode.toDataURL(stockLocationQrPayload(location.code), { width: 440, margin: 4, errorCorrectionLevel: "M" }),
       })));
       if (popup.closed) return;
       popup.document.open();
