@@ -7,6 +7,7 @@ import { deliveryDueLines, deliveryImports, deliveryTagReceipts, deliveryTagScan
 import { getRuntimeEnv } from "../../../runtime/env";
 import { writeAuditLog } from "../../audit-log";
 import { parseArrangePickQr } from "../../arrange-batch-tag";
+import { customerPartBase } from "../../customer-part-code";
 
 const DUE_READ_PERMISSIONS = ["dashboard", "plan", "overdue", "arrange", "dispatch", "exports", "reports", "history"] as const;
 
@@ -37,12 +38,6 @@ function parseCustomerTag(raw: string) {
     throw new Error("ข้อมูลสำคัญใน QR Tag ไม่ครบ กรุณาตรวจสอบ Tag");
   }
   return parsed;
-}
-
-// Compare only the known transition codes. Do not use substring matching:
-// the 11-character base must account for the entire code before the suffix.
-function customerPartBase(code: string) {
-  return /^([A-Z0-9]{11})(?:-F|-1)?$/.exec(code)?.[1];
 }
 
 async function bindCustomerTagToMaster(db: D1Database, tag: ReturnType<typeof parseCustomerTag>, masterCode: string) {
