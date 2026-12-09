@@ -55,12 +55,13 @@ async function prepareDueRows(db: D1Database, rows: Required<ImportRow>[]) {
     const base = customerPartBase(originalCode);
     const parts = base ? partsByBase.get(base) || [] : [];
     const issue = (message: string) => issues.push({ row, materialCode: originalCode, message });
-    if (parts.length > 1) {
+    const exact = parts.find((part) => part.code === originalCode && part.active);
+    if (!exact && parts.length > 1) {
       issue("พบหลาย Part ที่ใช้รหัสหลักเดียวกัน กรุณาตรวจทะเบียน Part ก่อนนำเข้า");
       continue;
     }
-    if (parts.length === 1) {
-      const part = parts[0];
+    if (exact || parts.length === 1) {
+      const part = exact || parts[0];
       if (!part.active || (part.code !== originalCode && !part.customer?.trim())) {
         issue("Part ไม่ได้เปิดใช้งาน หรือยังไม่ได้ระบุลูกค้าสำหรับจับคู่รหัส");
         continue;
@@ -72,15 +73,15 @@ async function prepareDueRows(db: D1Database, rows: Required<ImportRow>[]) {
     }
     // Legacy Due files can contain pre-registration Part codes. Preserve
     // those exact codes instead of guessing a match or creating a Part.
-    const partBase = parts.length && base ? base : "";
-    const identity = JSON.stringify([partBase, line.doNo, line.seq, line.deliveryDate, line.deliveryTime, line.fact, line.line, line.shop]);
-    const earlier = partBase ? seenTransitionLines.get(identity) : undefined;
+    const partBase = parts.length === 1 && base ? base : "";
+    const identity = JSON.stringify([partBase || materialCode, line.doNo, line.seq, line.deliveryDate, line.deliveryTime, line.fact, line.line, line.shop]);
+    const earlier = seenTransitionLines.get(identity);
     if (seenKeys.has(line.sourceKey) || earlier !== undefined) {
       issue(earlier !== undefined ? `งานซ้ำกับรายการที่ ${earlier} ในไฟล์เดียวกัน` : "รหัสรายการ Due ซ้ำในไฟล์เดียวกัน");
       continue;
     }
     seenKeys.add(line.sourceKey);
-    if (partBase) seenTransitionLines.set(identity, row);
+    seenTransitionLines.set(identity, row);
     if (materialCode !== originalCode) mappings.push({ row, from: originalCode, to: materialCode });
     prepared.push({ ...line, row, partBase, originalCode, materialCode });
   }
