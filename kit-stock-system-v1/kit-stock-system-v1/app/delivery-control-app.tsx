@@ -3347,7 +3347,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
   }
 
   function exportCsv() {
-    const rows = payload.dues.filter((due) => Number(due.scannedQty) > 0);
+    const rows = filtered.filter((due) => Number(due.scannedQty) > 0);
     const csv = [
       ["Delivery Date", "Time", "FAC", "Line", "DO", "Material", "Plan Qty", "Sent Qty", "Remaining", "Status"],
       ...rows.map((due) => [due.deliveryDate, due.deliveryTime, due.fact, due.line, due.doNo, due.materialCode, due.reqQty, due.scannedQty, Math.max(due.reqQty - due.scannedQty, 0), stateLabel(due)]),
@@ -3358,12 +3358,12 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     anchor.download = `KIT-delivery-${new Date().toISOString().slice(0, 10)}.csv`;
     anchor.click();
     URL.revokeObjectURL(url);
-    void recordClientAudit("export_delivery_csv", `ส่งออกรายการส่งออก CSV ${rows.length} รายการ`, { itemCount: rows.length, filterDate: "", filterFact: "ALL", filterTime: "ALL" });
+    void recordClientAudit("export_delivery_csv", `ส่งออกรายการส่งออก CSV ${rows.length} รายการ`, { itemCount: rows.length, filterDate, filterFact, filterTime });
     setNotice({ type: "success", text: `ส่งออกรายการ CSV แล้ว ${fmt(rows.length)} รายการ` });
   }
 
   async function exportDeliveryExcel() {
-    const rows = payload.dues.filter((due) => Number(due.scannedQty) > 0);
+    const rows = filtered.filter((due) => Number(due.scannedQty) > 0);
     try {
       const xlsx = await import("xlsx");
       const workbook = xlsx.utils.book_new();
@@ -3374,7 +3374,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       sheet["!cols"] = [13, 9, 12, 12, 24, 24, 36, 12, 12, 12, 18].map((wch) => ({ wch }));
       xlsx.utils.book_append_sheet(workbook, sheet, "รายการส่งออก");
       xlsx.writeFile(workbook, `KIT-delivery-${new Date().toISOString().slice(0, 10)}.xlsx`);
-      void recordClientAudit("export_delivery_excel", `ส่งออกรายการส่งออก Excel ${rows.length} รายการ`, { itemCount: rows.length, filterDate: "", filterFact: "ALL", filterTime: "ALL" });
+      void recordClientAudit("export_delivery_excel", `ส่งออกรายการส่งออก Excel ${rows.length} รายการ`, { itemCount: rows.length, filterDate, filterFact, filterTime });
       setNotice({ type: "success", text: `ส่งออกรายการ Excel แล้ว ${fmt(rows.length)} รายการ` });
     } catch (caught) {
       setNotice({ type: "error", text: caught instanceof Error ? caught.message : "ส่งออก Excel ไม่สำเร็จ" });
@@ -4748,15 +4748,21 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
   }
 
   function renderExports() {
-    const rounds = summarizeArrangementRounds(payload.dues);
+    const roundQuery = query.trim().toUpperCase();
+    const rounds = summarizeArrangementRounds(payload.dues.filter((due) =>
+      (!filterDate || due.deliveryDate === filterDate)
+      && (filterFact === "ALL" || due.fact === filterFact)
+      && (filterTime === "ALL" || due.deliveryTime === filterTime)
+    )).filter((round) => !roundQuery || round.rows.some(({ due }) =>
+      [due.materialCode, due.materialDescription, due.doNo, String(due.seq), due.line, due.shop]
+        .some((value) => value.toUpperCase().includes(roundQuery)),
+    ));
     const completeRounds = rounds.filter((round) => !round.incompleteLines).length;
     const displayedRounds = rounds.filter((round) => exportRoundStatus === "all"
       || (exportRoundStatus === "complete" ? !round.incompleteLines : round.incompleteLines > 0));
-    const exported = payload.dues.filter((due) => Number(due.scannedQty) > 0);
-    const full = exported.filter((due) => stateOf(due) === "completed").length;
-    const part = exported.filter((due) => stateOf(due) === "partial").length;
-    const over = exported.filter((due) => stateOf(due) === "over").length;
+    const exported = filtered.filter((due) => Number(due.scannedQty) > 0);
     return <div className="exports-page-redesign">
+      <Card className="exports-filter-card"><Filters /></Card>
       <Card className="exports-round-card" title="สถานะจัดงานตามรอบส่ง" action={<div className="exports-round-actions">
         <select aria-label="กรองสถานะจัดงาน" value={exportRoundStatus} onChange={(event) => setExportRoundStatus(event.target.value as typeof exportRoundStatus)}>
           <option value="all">ทุกรอบ ({fmt(rounds.length)})</option>
@@ -4791,12 +4797,11 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
               </table>
             </div>}
           </div>;
-        })}</div> : <Empty text="ไม่พบรอบส่งตามสถานะที่เลือก" />}
+        })}</div> : <Empty text="ไม่พบรอบส่งตามตัวกรองที่เลือก" />}
       </Card>
-      <div className="metrics five reports-metrics exports-metrics page-summary"><MetricCard tone="blue" icon="▤" label="ส่งออกทั้งหมด" value={fmt(exported.length)} suffix="รายการ" /><MetricCard tone="green" icon="✓" label="ส่งออกครบ" value={fmt(full)} suffix="รายการ" /><MetricCard tone="orange" icon="◷" label="บางส่วน" value={fmt(part)} suffix="รายการ" /><MetricCard tone="red" icon="×" label="เกินดิวจัดส่ง" value={fmt(over)} suffix="รายการ" /><MetricCard tone="purple" icon="◇" label="รวมจำนวน" value={fmt(exported.reduce((sum, due) => sum + Number(due.scannedQty), 0))} suffix="ชิ้น" /></div>
       <Card className="exports-list-card" title={<span className="exports-list-title"><i>≡</i><span>รายการส่งออก<small>รายการสินค้าที่ส่งออกจากคลังไปยังลูกค้าหรือสายการผลิต</small></span></span>} action={<div className="exports-list-actions"><button className="button success" onClick={() => void exportDeliveryExcel()}>▦ ส่งออก Excel</button><button className="button primary" onClick={exportCsv}>▤ ส่งออก CSV</button></div>}>
         <DueTable rows={exported} />
-        <footer className="exports-list-footer"><span>แสดง {fmt(exported.length)} รายการ</span><span>ทุกวันที่ · ทุก FAC · ทุกเวลา</span></footer>
+        <footer className="exports-list-footer"><span>แสดง {fmt(exported.length)} รายการ</span><span>{filterDate ? formatDate(filterDate) : "ทุกวันที่"} · {filterFact === "ALL" ? "ทุก FAC" : filterFact} · {filterTime === "ALL" ? "ทุกเวลา" : filterTime}</span></footer>
       </Card>
       <footer className="settings-footer"><span>© 2026 Control Stock KIT. All rights reserved.</span><span>Version 2.23.0&nbsp;&nbsp; | &nbsp;&nbsp;Bangkok, Thailand&nbsp;&nbsp; 🇹🇭</span></footer>
     </div>;
