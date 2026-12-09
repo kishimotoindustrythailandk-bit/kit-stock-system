@@ -85,6 +85,11 @@ test("Due import previews mixed suffixes and prevents duplicates without changin
   assert.equal((await call("preview", "fourth", [row(3, "-1", { materialCode: "ZZZZZZZZZZZ-1" })])).issues.length, 1);
   db.exec("INSERT INTO stock_parts (material_code,customer,active) VALUES ('SQ02N214G01-1','OTHER',0)");
   assert.match((await call("preview", "fifth", [row(3, "-1")])).issues[0].message, /หลาย Part/);
+  assert.deepEqual((await call("preview", "exact-sequences", [row(10), row(11)])).issues, []);
+  db.exec("UPDATE stock_parts SET active=1 WHERE material_code='SQ02N214G01-1'");
+  const exact = await call("preview", "exact-both", [row(12), row(13, "-1")]);
+  assert.deepEqual(exact.issues, []);
+  assert.deepEqual(exact.mappings, []);
   db.exec("DELETE FROM stock_parts WHERE material_code='SQ02N214G01-1'");
 
   const differentRound = [row(2, "-1", { sourceKey: "another-round", deliveryTime: "10:00" })];
