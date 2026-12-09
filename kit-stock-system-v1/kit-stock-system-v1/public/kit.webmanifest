@@ -1,0 +1,19 @@
+{
+  "id": "/",
+  "name": "Control Stock KIT",
+  "short_name": "KIT Stock",
+  "lang": "th",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0C79D8",
+  "icons": [
+    {
+      "src": "/kit-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
