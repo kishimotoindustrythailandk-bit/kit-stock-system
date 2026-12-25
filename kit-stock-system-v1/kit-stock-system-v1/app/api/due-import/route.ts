@@ -8,6 +8,7 @@ type ImportRow = {
   sourceKey?: string;
   doNo?: string;
   seq?: number;
+  lotNo?: string;
   materialCode?: string;
   materialDescription?: string;
   site?: string;
@@ -74,7 +75,7 @@ async function prepareDueRows(db: D1Database, rows: Required<ImportRow>[]) {
     // Legacy Due files can contain pre-registration Part codes. Preserve
     // those exact codes instead of guessing a match or creating a Part.
     const partBase = parts.length === 1 && base ? base : "";
-    const identity = JSON.stringify([partBase || materialCode, line.doNo, line.seq, line.deliveryDate, line.deliveryTime, line.fact, line.line, line.shop]);
+    const identity = JSON.stringify([partBase || materialCode, line.doNo, line.seq, line.lotNo, line.deliveryDate, line.deliveryTime, line.fact, line.line, line.shop]);
     const earlier = seenTransitionLines.get(identity);
     if (seenKeys.has(line.sourceKey) || earlier !== undefined) {
       issue(earlier !== undefined ? `งานซ้ำกับรายการที่ ${earlier} ในไฟล์เดียวกัน` : "รหัสรายการ Due ซ้ำในไฟล์เดียวกัน");
@@ -100,6 +101,7 @@ const duplicateDue = `EXISTS (
       json_extract(r.value, '$.partBase') || '-F', json_extract(r.value, '$.partBase') || '-1')
       AND d.do_no = json_extract(r.value, '$.doNo')
       AND d.seq = json_extract(r.value, '$.seq')
+      AND d.lot_no = json_extract(r.value, '$.lotNo')
       AND d.delivery_date = json_extract(r.value, '$.deliveryDate')
       AND d.delivery_time = json_extract(r.value, '$.deliveryTime')
       AND d.fact = json_extract(r.value, '$.fact')
@@ -110,7 +112,7 @@ const duplicateDue = `EXISTS (
 
 const insertDueSql = `
     INSERT INTO delivery_due_lines (
-      import_id, source_key, do_no, seq, material_code, material_description,
+      import_id, source_key, do_no, seq, lot_no, material_code, material_description,
       site, fact, line, shop, req_qty, delivery_date, delivery_time, status, created_at
     )
     SELECT
@@ -118,6 +120,7 @@ const insertDueSql = `
       CASE WHEN ${duplicateDue} THEN NULL ELSE json_extract(value, '$.sourceKey') END,
       json_extract(value, '$.doNo'),
       CAST(json_extract(value, '$.seq') AS INTEGER),
+      json_extract(value, '$.lotNo'),
       json_extract(value, '$.materialCode'),
       json_extract(value, '$.materialDescription'),
       json_extract(value, '$.site'),
@@ -169,6 +172,7 @@ export async function POST(request: Request) {
         sourceKey: clean(row.sourceKey, 500),
         doNo: clean(row.doNo, 100).toUpperCase(),
         seq,
+        lotNo: clean(row.lotNo, 100).toUpperCase(),
         materialCode: clean(row.materialCode, 100).toUpperCase(),
         materialDescription: clean(row.materialDescription, 240),
         site: clean(row.site, 60).toUpperCase(),

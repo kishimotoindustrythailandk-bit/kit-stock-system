@@ -28,6 +28,9 @@ test("keeps the shelf selected while every KIT tag is scanned and records it", (
   assert.match(app, /รับเฉพาะ Tag ที่สแกน/);
   assert.match(app, /เปลี่ยนชั้นวาง/);
   assert.match(app, /5 \* 60 \* 1000/);
+  assert.match(app, /stockLocationRevisionRef\.current \+= 1;\s*setStockLocation\(null\);\s*setStockLocationActivity\(0\);\s*setStockReceivePreview\(null\)/);
+  assert.match(app, /stockLocationRevisionRef\.current !== locationRevision/);
+  assert.match(app, /stockLocation\.code !== stockReceivePreview\.selectedLocation/);
   assert.match(api, /locationCode: selectedLocation/);
   assert.match(api, /details: \{ tagId: tag\.tagId, materialCode: tag\.materialCode, jobNo: tag\.jobNo, locationCode: selectedLocation/);
   assert.match(css, /\.stock-location-session/);

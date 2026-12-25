@@ -267,7 +267,7 @@ async function resolveCustomerDue(tag: CustomerTag, scope?: DispatchScope | null
   const scopedExact = exact.filter((row) => inDispatchScope(row, scope));
   // An alias can only match one exact Due in the selected round. Do not
   // apply the legacy fallbacks for incomplete or historically misdated plans.
-  if (tag.customerMaterialCode) return { matches: scopedExact, matchMode: "exact" };
+  if (tag.customerMaterialCode && scopedExact.length <= 1) return { matches: scopedExact, matchMode: "exact" };
   if (scopedExact.length === 1) return { matches: scopedExact, matchMode: "exact" };
 
   // ไฟล์ Due และ QR ลูกค้าบางรุ่นเขียน DO / Line / Shop ต่างรูปแบบกัน
@@ -406,15 +406,16 @@ async function verifyCustomerTag(rawPayload: string, scope?: DispatchScope | nul
       AND (
         p.due_line_id = ?1 OR (
           pd.do_no = ?3 AND pd.material_code = ?2 AND pd.delivery_date = ?4
+          AND pd.lot_no = ?8
           AND pd.fact = ?5 AND pd.line = ?6 AND pd.shop = ?7
         )
       )
-  `).bind(due.id, due.materialCode, due.doNo, due.deliveryDate, due.fact, due.line, due.shop)
+  `).bind(due.id, due.materialCode, due.doNo, due.deliveryDate, due.fact, due.line, due.shop, due.lotNo)
     .first<{ avail: number }>();
   let stagedAvail = Number(stagedRow?.avail ?? 0);
 
   const dueInfo = {
-    id: due.id, doNo: due.doNo, seq: due.seq, materialCode: due.materialCode,
+    id: due.id, doNo: due.doNo, seq: due.seq, lotNo: due.lotNo, materialCode: due.materialCode,
     materialDescription: due.materialDescription, fact: due.fact, line: due.line,
     shop: due.shop, site: due.site, reqQty: due.reqQty,
     deliveryDate: matchMode === "swapped_date" ? tag.deliveryDate : due.deliveryDate, deliveryTime: due.deliveryTime,
@@ -497,6 +498,7 @@ export async function GET() {
       importId: deliveryDueLines.importId,
       doNo: deliveryDueLines.doNo,
       seq: deliveryDueLines.seq,
+      lotNo: deliveryDueLines.lotNo,
       materialCode: deliveryDueLines.materialCode,
       materialDescription: deliveryDueLines.materialDescription,
       site: deliveryDueLines.site,

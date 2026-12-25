@@ -72,6 +72,7 @@ export const deliveryDueLines = sqliteTable("delivery_due_lines", {
   sourceKey: text("source_key").notNull().unique(),
   doNo: text("do_no").notNull(),
   seq: integer("seq").notNull(),
+  lotNo: text("lot_no").notNull().default(""),
   materialCode: text("material_code").notNull(),
   materialDescription: text("material_description").notNull().default(""),
   site: text("site").notNull().default(""),
