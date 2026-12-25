@@ -98,6 +98,14 @@ test("Due import previews mixed suffixes and prevents duplicates without changin
   assert.equal((await call("commit", "sixth", differentRound, next.mappings)).status, 201);
   assert.equal(count(), 3);
 
+  const differentLots = [row(20, "-F", { lotNo: "LOT-A", sourceKey: "lot-a" }), row(20, "-1", { lotNo: "LOT-B", sourceKey: "lot-b" })];
+  const lotPreview = await call("preview", "separate-lots", differentLots);
+  assert.deepEqual(lotPreview.issues, []);
+  assert.equal((await call("commit", "separate-lots", differentLots, lotPreview.mappings)).status, 201);
+  assert.deepEqual(db.prepare("SELECT lot_no FROM delivery_due_lines WHERE seq=20 AND lot_no<>'' ORDER BY lot_no").all().map((item) => item.lot_no), ["LOT-A", "LOT-B"]);
+  assert.equal((await call("preview", "repeat-lot", [row(20, "-1", { lotNo: "LOT-A", sourceKey: "repeat-a" })])).issues.length, 1);
+  assert.equal((await call("preview", "same-file-lot", [row(21, "-F", { lotNo: "LOT-C", sourceKey: "c1" }), row(21, "-1", { lotNo: "lot-c", sourceKey: "c2" })])).issues.length, 1);
+
   const raceRows = [row(3), row(4, "-1")];
   const racePreview = await call("preview", "race", raceRows);
   concurrentWrite = () => db.exec(`
@@ -107,7 +115,7 @@ test("Due import previews mixed suffixes and prevents duplicates without changin
   `);
   assert.equal((await call("commit", "race", raceRows, racePreview.mappings)).status, 409);
   assert.equal(db.prepare("SELECT count(*) AS n FROM delivery_imports WHERE import_token='race'").get().n, 0);
-  assert.equal(count(), 4); // only the concurrent write was kept
+  assert.equal(count(), 6); // two Lots and the concurrent write were kept
   assert.equal(db.prepare("SELECT remaining_qty FROM stock_tags WHERE tag_id='KITSTK-DUE-SUFFIX'").get().remaining_qty, 200);
   assert.equal(db.prepare("SELECT object_key FROM part_master_images WHERE material_code='SQ02N214G01-F'").get().object_key, "master.jpg");
   assert.equal(db.prepare("SELECT object_key FROM part_actual_images WHERE material_code='SQ02N214G01-F'").get().object_key, "actual.jpg");

@@ -41,6 +41,7 @@ type DueLine = {
   importId: number;
   doNo: string;
   seq: number;
+  lotNo: string;
   materialCode: string;
   materialDescription: string;
   site: string;
@@ -955,6 +956,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
   const [stockTagForm, setStockTagForm] = useState({ materialCode: "", qty: "", jobNo: "", productionDate: new Date().toISOString().slice(0, 10) });
   const [stockScan, setStockScan] = useState("");
   const [stockLocation, setStockLocation] = useState<StockLocationSelection | null>(null);
+  const stockLocationRevisionRef = useRef(0);
   const [stockLocationActivity, setStockLocationActivity] = useState(0);
   const stockScanInputRef = useRef<HTMLInputElement>(null);
   const stockScanTimerRef = useRef<number | null>(null);
@@ -1660,8 +1662,12 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
         setStockLocationActivity(Date.now());
         window.setTimeout(() => stockScanInputRef.current?.focus(), 50);
       } else {
+        stockLocationRevisionRef.current += 1;
         setStockLocation(null);
         setStockLocationActivity(0);
+        setStockReceivePreview(null);
+        setStockReceiveQty("");
+        setStockReceiveProductionDate("");
         setStockScan("");
         setNotice({ type: "success", text: "ยกเลิกชั้นจัดเก็บแล้ว กรุณาสแกน QR ชั้นใหม่" });
       }
@@ -1696,6 +1702,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
         doNo: ["deliveryorderno", "dono", "pono", "ordernumber"],
         doSubGroup: ["dosubgroup"],
         seq: ["seq", "poitem", "item"],
+        lot: ["lot", "lotno", "lotnumber", "lotid", "batch", "batchno", "batchnumber"],
         date: ["deliverydate", "duedate"],
         time: ["deliverytime", "duetime"],
         fact: ["fact", "factory", "fac"],
@@ -1762,6 +1769,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
           const doRaw = doSubGroup.split("|")[0] || text(valueAt(row, activeHeaders, alias.doNo));
           const doNo = doRaw.toUpperCase();
           const seq = number(valueAt(row, activeHeaders, alias.seq)) || rowIndex + 1;
+          const lotNo = text(valueAt(row, activeHeaders, alias.lot)).trim().toUpperCase();
           const rowDeliveryDate = normalizeDueDate(valueAt(row, activeHeaders, alias.date));
           const suppliedTime = normalizeTime(valueAt(row, activeHeaders, alias.time));
           const deliveryDate = sheetDeliveryDate || rowDeliveryDate;
@@ -1777,10 +1785,10 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
           const site = siteRaw || (/MCP/i.test(selected.name) ? "MCP" : deliverySpot);
           if (!doNo || !deliveryDate) continue;
 
-          const baseKey = [doNo, materialCode, seq, deliveryDate, deliveryTime, fact, line, shop].join("|");
+          const baseKey = [doNo, materialCode, seq, lotNo, deliveryDate, deliveryTime, fact, line, shop].join("|");
           parsedRows.push({
             sourceKey: `${baseKey}|SHEET:${sheetName.trim().toUpperCase()}|ROW:${rowIndex + 1}`,
-            doNo, seq, materialCode,
+            doNo, seq, lotNo, materialCode,
             materialDescription: text(valueAt(row, activeHeaders, alias.description)),
             site, fact, line, shop, reqQty, deliveryDate, deliveryTime,
           });
@@ -2765,6 +2773,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
       });
       const data = await response.json() as { locationCode?: string; partCount?: number; error?: string };
       if (!response.ok || !data.locationCode) throw new Error(data.error || "ตรวจสอบชั้นจัดเก็บไม่สำเร็จ");
+      stockLocationRevisionRef.current += 1;
       setStockLocation({ code: data.locationCode, partCount: Number(data.partCount || 0) });
       setStockLocationActivity(Date.now());
       setStockScan("");
@@ -2795,6 +2804,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     }
 
     stockScanRequestRef.current = true;
+    const locationRevision = stockLocationRevisionRef.current;
     setStockSaving(true);
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 12_000);
@@ -2809,6 +2819,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
         ? await response.json() as StockReceivePreview & { error?: string }
         : { error: response.redirected ? "เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่" : "ระบบตอบกลับไม่ถูกต้อง กรุณาลองสแกนใหม่" };
       if (!response.ok || !("tag" in data) || !data.tag) throw new Error(data.error || "ตรวจสอบ Tag ไม่สำเร็จ");
+      if (stockLocationRevisionRef.current !== locationRevision) return;
       setStockScan(rawPayload);
       setStockReceiveQty(String(data.tag.qty));
       setStockReceiveProductionDate(bangkokDateTimeKey().slice(0, 10));
@@ -2830,6 +2841,11 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
 
   async function confirmReceiveStockTag() {
     if (!stockReceivePreview || stockSaving) return;
+    if (!stockLocation || stockLocation.code !== stockReceivePreview.selectedLocation) {
+      setStockReceivePreview(null);
+      setNotice({ type: "error", text: "ชั้นจัดเก็บถูกยกเลิกหรือเปลี่ยนแล้ว กรุณาสแกน QR ชั้นและ KIT Tag ใหม่" });
+      return;
+    }
     const receivedQty = Number(stockReceiveQty);
     const totalQty = Number(stockReceivePreview.tag.qty);
     const productionDate = stockReceiveProductionDate;
@@ -3172,7 +3188,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
         || (dashboardStatusFilter === "completed" && stateOf(due, new Date(deadlineClock)) === "completed")
         || (dashboardStatusFilter === "pending" && stateOf(due, new Date(deadlineClock)) !== "completed")
         || (dashboardStatusFilter === "over" && stateOf(due, new Date(deadlineClock)) === "over"))
-      && (!search || [due.materialCode, due.materialDescription, due.doNo, String(due.seq), due.line, due.shop].some((value) => value.toUpperCase().includes(search)));
+      && (!search || [due.materialCode, due.materialDescription, due.doNo, String(due.seq), due.lotNo, due.line, due.shop].some((value) => value.toUpperCase().includes(search)));
   }), [payload.dues, filterDate, filterFact, filterTime, query, dashboardStatusFilter, deadlineClock]);
 
   const overdueDues = useMemo(() => {
@@ -3388,8 +3404,8 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
 
   function reportTableRows() {
     return [
-      ["วันที่ส่งงาน", "เวลา", "FAC", "Line", "Shop", "DO No.", "Seq", "Material / Part No.", "รายละเอียด", "แผน (ชิ้น)", "จัดรอขาย (ชิ้น)", "ส่งแล้ว (ชิ้น)", "คงเหลือ (ชิ้น)", "สถานะ"],
-      ...filtered.map((due) => [due.deliveryDate, due.deliveryTime, due.fact, due.line, due.shop, due.doNo, due.seq, due.materialCode, due.materialDescription, due.reqQty, due.arrangedQty || 0, due.scannedQty, Math.max(due.reqQty - due.scannedQty, 0), stateLabel(due)]),
+      ["วันที่ส่งงาน", "เวลา", "FAC", "Line", "Shop", "DO No.", "Seq", "Lot", "Material / Part No.", "รายละเอียด", "แผน (ชิ้น)", "จัดรอขาย (ชิ้น)", "ส่งแล้ว (ชิ้น)", "คงเหลือ (ชิ้น)", "สถานะ"],
+      ...filtered.map((due) => [due.deliveryDate, due.deliveryTime, due.fact, due.line, due.shop, due.doNo, due.seq, due.lotNo, due.materialCode, due.materialDescription, due.reqQty, due.arrangedQty || 0, due.scannedQty, Math.max(due.reqQty - due.scannedQty, 0), stateLabel(due)]),
     ];
   }
 
@@ -3504,7 +3520,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
           <tbody>{shown.map((due) => <tr key={due.id}>
             <td data-label="เวลา"><b>{due.deliveryTime}</b><small>{formatDate(due.deliveryDate)}</small></td>
             <td data-label="FAC / Line"><b>{due.fact}</b><small>{[due.line, due.shop].filter(Boolean).join(" / ") || "—"}</small></td>
-            <td data-label="Part No."><b>{due.materialCode}</b><small>{due.doNo} · Seq {due.seq}</small></td>
+            <td data-label="Part No."><b>{due.materialCode}</b><small>{due.doNo} · Seq {due.seq}{due.lotNo ? ` · Lot ${due.lotNo}` : ""}</small></td>
             <td data-label="รายละเอียด">{due.materialDescription || "—"}</td>
             <td data-label="แผน" className="num"><b>{fmt(due.reqQty)}</b></td>
             <td data-label="จัดรอขาย" className="num warning"><b>{fmt(due.arrangedQty || 0)}</b></td>
@@ -4133,7 +4149,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
     return <div className="stock-home">
       <div className="stock-main-grid">
         {canEditPage("stock") && <Card className="stock-receive-card" title={<span className="stock-card-title"><i>⌗</i> รับเข้า Stock (ชั้นวาง + Tag)</span>} action={<span className="stock-scanner-ready"><i /> {stockLocation ? `ชั้น ${stockLocation.code}` : "รอสแกนชั้น"}</span>}>
-          {stockLocation ? <div className="stock-location-session"><div><small>ชั้นจัดเก็บที่กำลังรับเข้า</small><b>{stockLocation.code}</b><span>รองรับ {fmt(stockLocation.partCount)} Part · สแกน KIT Tag ทุกใบทีละใบ</span></div><button type="button" onClick={() => { setStockLocation(null); setStockLocationActivity(0); setStockScan(""); setLastStockReceipt(null); window.setTimeout(() => stockScanInputRef.current?.focus(), 50); }}>เปลี่ยนชั้นวาง</button></div> : <div className="stock-location-guide"><b>ขั้นตอนที่ 1 · สแกน QR หน้าชั้นวาง 1 ครั้ง</b><span>เมื่อเลือกชั้นแล้ว ให้สแกน KIT Tag ทุกกล่องทีละใบ ระบบจะรับเข้าเฉพาะ Tag ที่สแกนสำเร็จ</span><button type="button" onClick={() => void printStockLocationQrs()}>▦ พิมพ์ QR ชั้นวาง</button></div>}
+          {stockLocation ? <div className="stock-location-session"><div><small>ชั้นจัดเก็บที่กำลังรับเข้า</small><b>{stockLocation.code}</b><span>รองรับ {fmt(stockLocation.partCount)} Part · สแกน KIT Tag ทุกใบทีละใบ</span></div><button type="button" disabled={stockSaving} onClick={() => { stockLocationRevisionRef.current += 1; setStockLocation(null); setStockLocationActivity(0); setStockReceivePreview(null); setStockReceiveQty(""); setStockReceiveProductionDate(""); setStockScan(""); setLastStockReceipt(null); window.setTimeout(() => stockScanInputRef.current?.focus(), 50); }}>เปลี่ยนชั้นวาง</button></div> : <div className="stock-location-guide"><b>ขั้นตอนที่ 1 · สแกน QR หน้าชั้นวาง 1 ครั้ง</b><span>เมื่อเลือกชั้นแล้ว ให้สแกน KIT Tag ทุกกล่องทีละใบ ระบบจะรับเข้าเฉพาะ Tag ที่สแกนสำเร็จ</span><button type="button" onClick={() => void printStockLocationQrs()}>▦ พิมพ์ QR ชั้นวาง</button></div>}
           <button type="button" className="stock-camera-zone" onClick={() => { setCameraPurpose("stock"); setCameraOpen(true); }}><span>▥</span><b>{stockSaving ? "กำลังตรวจสอบ…" : stockLocation ? "ขั้นตอนที่ 2 · สแกน KIT Tag ทุกใบ" : "ขั้นตอนที่ 1 · พร้อมสแกน QR ชั้นวาง"}</b><small>{stockLocation ? `รับเข้าชั้น ${stockLocation.code} · รับเฉพาะ Tag ที่สแกนทีละใบ` : "ยิง QR หน้าชั้น หรือแตะเพื่อเปิดกล้อง"}</small></button>
           <div className="stock-scan-separator"><span>หรือ</span></div>
           <form className="stock-receive-form" onSubmit={receiveStockTag}><input ref={stockScanInputRef} value={stockScan} inputMode={stockManualEntry ? "text" : "none"} onFocus={() => { if (!stockManualEntry && window.matchMedia("(max-width: 720px), (pointer: coarse)").matches) stockScanInputRef.current?.blur(); }} onChange={(e) => updateStockScannerValue(e.target.value)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); const value = event.currentTarget.value.trim(); if (value) void receiveStockTag(value); } }} placeholder={stockLocation ? "ใส่รหัส KIT Tag ด้วยมือ" : "ใส่ QR ชั้น เช่น KITLOC|A-01"} autoComplete="off" /><button className="button primary" disabled={!stockScan.trim() || stockSaving}>{stockSaving ? "กำลังตรวจสอบ…" : stockLocation ? "ตรวจสอบและรับเข้า" : "เลือกชั้นวาง"}</button></form>
@@ -4246,7 +4262,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
               <span><b>{due.deliveryTime}</b></span>
               <span className="plan-part-cell"><PartImage materialCode={due.materialCode} compact version={image?.updatedAt} /><span><b>{due.materialCode}</b><small>{due.materialDescription || "—"}</small></span></span>
               <span><b>{due.site || "—"}</b></span>
-              <span><b>{due.doNo}</b><small>Seq {due.seq}</small></span>
+              <span><b>{due.doNo}</b><small>Seq {due.seq}{due.lotNo ? ` · Lot ${due.lotNo}` : ""}</small></span>
               <span><b>{fmt(due.reqQty)} ชิ้น</b></span>
               <span><em className={`status ${Number(due.arrangedQty) > 0 && stateOf(due) === "pending" ? "partial" : stateOf(due)}`}>{stateLabel(due)}</em></span>
               <span>{importRow && user.role === "admin" ? <button className="plan-delete-button" title="ลบชุด Excel ที่มีรายการนี้" disabled={deletingImportId === importRow.id} onClick={() => void deleteImport(importRow)}>{deletingImportId === importRow.id ? "…" : "♲"}</button> : "—"}</span>
@@ -4360,7 +4376,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
                 <td data-label="รูปภาพ"><PartImage materialCode={due.materialCode} compact /></td>
                 <td data-label="Part No."><b>{due.materialCode}</b><small>{due.deliveryTime} · {due.fact} / {due.line || "—"}</small></td>
                 <td data-label="Part Name">{due.materialDescription || "—"}</td>
-                <td data-label="DO / Seq"><b>{due.doNo}</b><small>Seq {due.seq}</small></td>
+                <td data-label="DO / Seq"><b>{due.doNo}</b><small>Seq {due.seq}{due.lotNo ? ` · Lot ${due.lotNo}` : ""}</small></td>
                 <td data-label="ต้องจัด" className="num"><b>{fmt(due.reqQty)}</b></td>
                 <td data-label="จัดแล้ว" className="num"><b>{fmt(due.arrangedQty || 0)}</b></td>
                 <td data-label="คงเหลือ" className="num"><b>{fmt(remaining)}</b></td>
@@ -4788,7 +4804,7 @@ export default function DeliveryControlApp({ user, signOutPath, monitorMode = fa
               <table className="mobile-card-table due-table">
                 <thead><tr><th>Part / DO</th><th className="num">แผน</th><th className="num">จัดรอขาย</th><th className="num">ส่งแล้ว</th><th className="num">ยังขาด</th></tr></thead>
                 <tbody>{round.rows.map(({ due, planned, staged, sent, missing }) => <tr key={due.id}>
-                  <td data-label="Part / DO"><b>{due.materialCode}</b><small>DO {due.doNo || "—"} · Seq {due.seq}</small></td>
+                  <td data-label="Part / DO"><b>{due.materialCode}</b><small>DO {due.doNo || "—"} · Seq {due.seq}{due.lotNo ? ` · Lot ${due.lotNo}` : ""}</small></td>
                   <td data-label="แผน" className="num">{fmt(planned)}</td>
                   <td data-label="จัดรอขาย" className="num">{fmt(staged)}</td>
                   <td data-label="ส่งแล้ว" className="num">{fmt(sent)}</td>

@@ -118,7 +118,8 @@ test("prints up to ten unique Stock Tags per A4 page and safely deletes unused T
     source("../app/delivery-control-app.tsx"),
     source("../app/api/stock/route.ts"),
   ]);
-  assert.match(appSource, /const tagsPerPage = directLabel \? 1 : 10/);
+  assert.match(appSource, /const tagsPerPage = 10/);
+  assert.match(appSource, /openRpp04AndroidBridge\(tagMarkups\.map\(\(item\) => item\.rpp04Tag\)\)/);
   assert.match(appSource, /Math\.ceil\(tagMarkups\.length \/ tagsPerPage\)/);
   assert.match(appSource, /"repeat\(2,100mm\)"/);
   assert.match(appSource, /"repeat\(5,55mm\)"/);
@@ -144,10 +145,10 @@ test("prints stock Tags either ten-up on A4 or one-up for Rongta RPP04", async (
   const stockPrint = sourceSection(appSource, "  async function printStockTags(", "  const dates = useMemo");
   assert.match(stockPrint, /paper: "a4" \| "100x55" = "a4"/);
   assert.match(stockPrint, /const directLabel = paper === "100x55"/);
-  assert.match(stockPrint, /const tagsPerPage = directLabel \? 1 : 10/);
-  assert.match(stockPrint, /"100mm 55mm"/);
+  assert.match(stockPrint, /const tagsPerPage = 10/);
+  assert.match(stockPrint, /await openRpp04AndroidBridge\(tagMarkups\.map\(\(item\) => item\.rpp04Tag\)\)/);
   assert.match(stockPrint, /"A4 portrait"/);
-  assert.match(appSource, /RPP04 \(100×55\)/);
+  assert.match(appSource, /Bluetooth · RPP04 พิมพ์ตรง/);
 });
 
 test("prints replacement box labels at exactly 100 by 55 millimetres", async () => {
@@ -171,7 +172,7 @@ test("labels full and remainder boxes on every printed Tag", async () => {
   assert.match(appSource, /\.box-type strong\{font-size:7\.2px/);
   assert.match(appSource, /\.box-type\.full/);
   assert.match(appSource, /\.box-type\.remainder/);
-  assert.match(appSource, /const tagsPerPage = directLabel \? 1 : 10/);
+  assert.match(appSource, /const tagsPerPage = 10/);
 });
 
 test("searches created Tags and locks original printing after split labels are issued", async () => {
@@ -513,7 +514,7 @@ test("keeps the Stock receiving popup Actual and Master sources on their labelle
 
   assert.match(pair, /projectionVersion = EFFECTIVE_IMAGE_PROJECTION_VERSION/);
   assert.match(pair, /flexDirection: "row-reverse"/);
-  assert.match(pair, /รูปชิ้นงานในกล่อง[\\s\\S]*slot="actual" version=\\{actualVersion \\|\\| projectionVersion\\}[\\s\\S]*รูปตัวอย่าง \\(Master\\)[\\s\\S]*slot="master" version=\\{masterVersion \\|\\| projectionVersion\\}/);
+  assert.match(pair, /รูปชิ้นงานในกล่อง[\s\S]*slot="actual" version=\{actualVersion \|\| projectionVersion\}[\s\S]*รูปตัวอย่าง \(Master\)[\s\S]*slot="master" version=\{masterVersion \|\| projectionVersion\}/);
   assert.match(stockPopup, /<PartImagePair materialCode=\{stockReceivePreview\.tag\.materialCode\}/);
   assert.match(stockPopup, /masterVersion=\{partImages\.find\(\(item\) => item\.materialCode === stockReceivePreview\.tag\.materialCode\)\?\.updatedAt\}/);
   assert.match(stockPopup, /actualVersion=\{partActualImages\.find\(\(item\) => item\.materialCode === stockReceivePreview\.tag\.materialCode\)\?\.updatedAt\}/);
@@ -528,7 +529,7 @@ test("keeps the ตรวจและขายออก popup Actual and Master 
 
   assert.match(pair, /projectionVersion = EFFECTIVE_IMAGE_PROJECTION_VERSION/);
   assert.match(pair, /flexDirection: "row-reverse"/);
-  assert.match(pair, /รูปชิ้นงานในกล่อง[\\s\\S]*slot="actual" version=\\{actualVersion \\|\\| projectionVersion\\}[\\s\\S]*รูปตัวอย่าง \\(Master\\)[\\s\\S]*slot="master" version=\\{masterVersion \\|\\| projectionVersion\\}/);
+  assert.match(pair, /รูปชิ้นงานในกล่อง[\s\S]*slot="actual" version=\{actualVersion \|\| projectionVersion\}[\s\S]*รูปตัวอย่าง \(Master\)[\s\S]*slot="master" version=\{masterVersion \|\| projectionVersion\}/);
   assert.match(dispatchPopup, /<PartImagePair materialCode=\{dispatchConfirmation\.tag\?\.materialCode \|\| dispatchConfirmation\.master\?\.materialCode \|\| ""\}/);
   assert.match(dispatchPopup, /masterVersion=\{partImages\.find/);
   assert.match(dispatchPopup, /actualVersion=\{partActualImages\.find/);
